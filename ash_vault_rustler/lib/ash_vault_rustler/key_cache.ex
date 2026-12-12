@@ -2,57 +2,40 @@ defmodule AshVaultRustler.KeyCache do
   @moduledoc """
   An `AshVault.KeyCache` backend that holds key material outside the BEAM heap.
 
-  Drop-in for `AshVault.KeyCaches.ETS`:
+  To use it in place of `AshVault.KeyCaches.ETS`, set the cache backend on the vault.
 
       use AshVault.Vault,
         key_provider: MyApp.Keys,
         cache: [backend: AshVaultRustler.KeyCache, ttl: :timer.seconds(30)]
 
-  All the policy — what may be cached, the tombstone asymmetry, the synchronous
-  cluster-wide eviction on destroy — stays in `AshVault.KeyProviders.Cached`. This module
-  changes exactly one thing, and it is the thing the BEAM cannot do:
+  `AshVault.KeyProviders.Cached` decides what to cache, how long to keep it and
+  which nodes to contact on eviction.
 
-  > #### `zeroes_on_evict?/0` returns `true` {: .tip}
-  >
-  > Each cached key lives in a page-aligned allocation that this package owns, `mlock`ed
-  > into RAM so it cannot reach swap, and **overwritten before it is freed**. Eviction is
-  > a `Drop`, and the `Drop` zeroes. `AshVault.KeyProviders.Cached.evict_scope/2` returns
-  > only after those writes have happened, which is what makes
-  > `AshVault.destroy_keys!/2` immediate rather than eventual-within-a-TTL for this node.
+  ## What eviction clears
 
-  ## What it still does not buy
+  `zeroes_on_evict?/0` returns `true`. The native cache overwrites its own copy
+  of each key before freeing the allocation. `AshVault.KeyProviders.Cached.evict_scope/2`
+  waits for those writes to finish.
 
-  `AshVault.KeyProviders.Cached.get_key/3` returns a **binary** to the BEAM, so a copy of
-  the key lands on an Elixir process heap for every encrypt and decrypt, and that copy is
-  the garbage collector's business, not ours. This backend bounds the lifetime of the
-  *authoritative* copy; it does not eliminate the per-operation one.
+  Each `AshVault.KeyProviders.Cached.get_key/3` call still returns a binary to
+  the BEAM. The garbage collector controls that copy's lifetime. The Opaque
+  provider imports the binary into a fresh handle on each read. The native
+  cipher can use the handle directly.
 
-  `AshVaultRustler.KeyProviders.Opaque` imports that binary into a fresh handle on
-  each read. `AshVaultRustler.Cipher` can use the handle directly.
+  ## Locked memory
 
-  ## `mlock` is best effort, and it is charged per page
+  Each key has its own page so unlocking it can't affect another allocation.
+  With 4 KiB pages, 1,024 keys of 32 bytes each can lock 4 MiB of RAM while
+  `:max_bytes` accounts for only 32 KiB. Size `:max_entries` against the
+  process's `RLIMIT_MEMLOCK`.
 
-  Each cached key gets its **own page**, because `mlock`/`munlock` operate on whole pages
-  and locking a 32-byte buffer inside a shared page would unlock whatever else lives on
-  that page when it is freed. The consequence is an accounting trap worth stating plainly:
-
-  > A 32-byte key costs **4 KiB of locked memory**, and `:max_bytes` counts key bytes, not
-  > pages. The defaults (`max_entries: 1_024`, `max_bytes: 1_048_576`) can lock up to
-  > **4 MiB** while the reported byte total reads 32 KiB. With this backend, size
-  > `:max_entries` against `RLIMIT_MEMLOCK`; `:max_bytes` is the secondary bound.
-
-  A default container `ulimit -l` is often 64 KiB — sixteen pages — so locking starts
-  failing after about sixteen cached keys on a stock host. That is not fatal: the failure
-  is logged once, loudly, and caching continues, because a key that might reach swap still
-  beats a node that refuses to decrypt. `AshVaultRustler.mlock_status/0` reports the
-  running totals and is worth an alert in production.
+  If `mlock` fails, the cache logs a warning once and continues. Monitor the
+  `:failed` count from `AshVaultRustler.mlock_status/0`.
 
   ## Storage
 
-  The cache itself is a Rust `DashMap` behind a NIF resource. The resource is created by
-  this module's `GenServer` and published to `:persistent_term`, so `fetch/3` is a
-  `:persistent_term.get/1` plus a NIF call — no message, no lock on the Elixir side. The
-  `GenServer` exists to own the resource's lifetime and to evict everything on shutdown.
+  A `GenServer` owns the Rust `DashMap` resource and evicts all keys on shutdown.
+  Readers get the resource from `:persistent_term` and call the NIF directly.
   """
 
   @behaviour AshVault.KeyCache
@@ -114,8 +97,7 @@ defmodule AshVaultRustler.KeyCache do
   def fetch(name, scope, slot) when is_binary(scope) do
     case instance(name) do
       nil ->
-        # Not started. A cache is allowed to fail to cache; it is never allowed to fail
-        # to serve, and it must never answer "not destroyed" on its own initiative.
+        # Let the provider decide whether the scope is live.
         {:miss, 0}
 
       {epoch, cache} ->
@@ -160,8 +142,6 @@ defmodule AshVaultRustler.KeyCache do
             counter
           )
 
-        # After the write, not at start: at start nothing has been allocated, so the
-        # counters are always {0, 0} and a warning there could never fire.
         warn_if_mlock_unavailable(name)
 
         result
@@ -287,11 +267,8 @@ defmodule AshVaultRustler.KeyCache do
   defp encode_ttl(:infinity), do: -1
   defp encode_ttl(ms) when is_integer(ms) and ms >= 0, do: ms
 
-  # The split is deliberate: the *secret* goes into Rust's zeroing allocation, and the
-  # non-secret metadata (a version number and a timestamp) rides along as an ordinary
-  # binary. `term_to_binary/1` is safe for the metadata precisely because it never
-  # outlives the process — unlike the envelope on disk, where the encoding's stability
-  # across OTP releases would matter.
+  # Only the secret goes into the zeroing allocation. The metadata stays local
+  # to this cache and never needs to survive an OTP upgrade.
   defp encode_entry({:key, key}) when is_binary(key), do: {key, @meta_key}
 
   defp encode_entry({:key_info, %{key: key} = info}) when is_binary(key) do
@@ -303,8 +280,6 @@ defmodule AshVaultRustler.KeyCache do
   defp decode_entry(secret, @meta_key), do: {:key, secret}
 
   defp decode_entry(secret, @meta_key_info <> rest) do
-    # `:safe` is not needed — this binary was produced by this module a moment ago and
-    # never left the node — but it costs nothing and keeps the habit.
     {:key_info, Map.put(:erlang.binary_to_term(rest, [:safe]), :key, secret)}
   end
 
@@ -331,9 +306,7 @@ defmodule AshVaultRustler.KeyCache do
 
   @impl GenServer
   def terminate(_reason, state) do
-    # Zero everything on the way out rather than leaving it to the resource destructor,
-    # so an orderly shutdown has an orderly wipe. The destructor still runs and still
-    # zeroes if we are killed instead.
+    # Wipe the cache on shutdown. The destructor covers abrupt exits.
     Native.cache_evict_all(state.cache)
     :persistent_term.erase({__MODULE__, state.name})
     :ok
@@ -344,12 +317,8 @@ defmodule AshVaultRustler.KeyCache do
   @impl GenServer
   def format_status(status), do: status
 
-  # Checked after a write, not at start: at start nothing has been allocated yet, so the
-  # counters are always `{0, 0}` and the warning could never fire. A warning that cannot
-  # fire is exactly the "silently pretend" this is supposed to prevent.
-  #
-  # `:persistent_term` rather than a counter in the GenServer state because `put/6` is a
-  # plain function call on the caller's process, not a message to this one.
+  # Lock failures only show up after allocation. Callers write directly, so
+  # they share the warning flag through :persistent_term.
   defp warn_if_mlock_unavailable(name) do
     flag = {__MODULE__, :mlock_warned, name}
 

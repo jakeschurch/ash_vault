@@ -2,45 +2,32 @@ defmodule AshVaultRustler.Cipher do
   @moduledoc """
   AES-256-GCM in Rust, wire-compatible with `AshVault.Ciphers.AES.GCM` in both directions.
 
-  Same cipher id (`:aes_256_gcm_v1`), same 12-byte nonce, same 16-byte tag, same AAD, so
-  the two are interchangeable on stored bytes: a value written by one decrypts with the
-  other. That is deliberate and is the point of keeping the id — switching implementations
-  must never strand a single existing row.
+  Both implementations use the cipher ID `:aes_256_gcm_v1`, the same associated
+  data, a 12-byte nonce and a 16-byte tag. You can switch between them without
+  rewriting existing rows.
 
-  Because the id is shared, this cipher is installed by *replacing* the registry entry
-  rather than adding one:
-
-      config :ash_vault, :ciphers, %{"aes_256_gcm_v1" => AshVaultRustler.Cipher}
-
-  and/or on the vault directly:
+  Set `:cipher` on the vault for writes.
 
       use AshVault.Vault, key_provider: MyApp.Keys, cipher: AshVaultRustler.Cipher
 
-  Set both if you want every historical value decrypted by this implementation;
-  `AshVault.Vault.Runtime` resolves the cipher for decryption from the envelope, not from
-  the vault, so the registry is what governs reads.
+  Reads use the cipher ID stored in each envelope. Map that ID to this module
+  in your application configuration.
 
-  ## Why you would
+      config :ash_vault, :ciphers, %{"aes_256_gcm_v1" => AshVaultRustler.Cipher}
 
-  This cipher accepts an `%AshVault.Key{}` handle and uses it without copying the
-  underlying bytes back to the BEAM. See `AshVaultRustler.KeyProviders.Opaque` for
-  how the handle is created.
+  Configure both paths when using `AshVaultRustler.KeyProviders.Opaque`. This
+  cipher accepts an `%AshVault.Key{}` handle without exporting its bytes to the BEAM.
 
-  ## Rejections match, exactly
+  ## Input checks
 
-  A tag that is not 16 bytes and a nonce that is not 12 bytes are rejected *before* the
-  key reaches the AEAD, for the same reason the Elixir cipher does it: OTP's
-  `:crypto.crypto_one_time_aead/7` accepts a truncated tag and compares only its leading
-  bytes, which made a ≤256-guess forgery possible through an attacker-controlled
-  `tag_len` in the envelope. `aes-gcm`'s fixed-size types would reject those anyway; the
-  explicit checks make the two implementations reject the same inputs for the same stated
-  reason rather than by coincidence.
+  Both implementations reject an unexpected tag or nonce length before decryption.
+  Keep these checks explicit so both ciphers reject the same malformed envelopes.
 
   ## Scheduler
 
   Encrypt and decrypt run on a normal scheduler below `dirty_threshold_bytes/0` and on a
-  dirty CPU scheduler at or above it. The default was measured on this machine; see the
-  package README for the numbers. Override if your hardware differs:
+  dirty CPU scheduler at or above it. See the README for the benchmark and
+  run it on your own hardware before changing the default.
 
       config :ash_vault_rustler, dirty_threshold_bytes: 65_536
   """
@@ -53,16 +40,8 @@ defmodule AshVaultRustler.Cipher do
   @nonce_bytes 12
   @tag_bytes 16
 
-  # Measured on this host (AES-NI, `mix run bench/scheduler_bench.exs`): 64 B took 0.7 us,
-  # 64 KiB took 46 us, 256 KiB took 319 us and 1 MiB took 1529 us — so the BEAM's ~1 ms
-  # budget is crossed somewhere around 700 KiB. Dispatching to a dirty scheduler costs a
-  # fixed ~0.5-1 us (16 B: 1.20 us normal vs 1.73 us dirty), which is why the threshold is
-  # not simply zero.
-  #
-  # 64 KiB is chosen rather than 512 KiB because AES without hardware acceleration is
-  # roughly an order of magnitude slower: 64 KiB still lands under 1 ms on such a CPU,
-  # 256 KiB would not. It is also far above any realistic encrypted column, so in practice
-  # every AshVault field operation stays on a normal scheduler and pays no dispatch cost.
+  # Leave room under the scheduler budget on CPUs without AES acceleration.
+  # The README includes the measurements from bench/scheduler_bench.exs.
   @default_dirty_threshold 65_536
 
   @doc """

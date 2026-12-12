@@ -1,26 +1,16 @@
 //! NIF surface for `ash_vault_rustler`.
 //!
-//! ## Rules this file exists to keep
+//! Validate lengths before indexing and return errors for invalid input. Rustler
+//! catches unwinding panics at the NIF boundary. `panic_for_test/0` exercises
+//! that fallback on the running OTP version.
 //!
-//! * **No NIF may abort the VM.** Every function here returns a `Result` or a term, and
-//!   never calls `panic!`, `unwrap()` on caller input, or indexes a slice by an unchecked
-//!   length. Rustler wraps each call in `catch_unwind` and turns a panic into a raised
-//!   `nif_panicked` in the *calling process* rather than a VM abort, which is the second
-//!   line of defence, not the first. `panic_for_test/0` exists so a test can prove that
-//!   second line still works on this build of OTP.
-//! * **No blocking work on a normal scheduler.** Everything here is a hash lookup or a
-//!   field-sized AEAD; both are microseconds. The `*_dirty` variants exist for payloads
-//!   large enough to approach the BEAM's 1 ms budget, and `AshVaultRustler.Cipher` picks
-//!   between them by size. See the README for the measurements behind the threshold.
-//! * **Every `unsafe` block is justified in a comment.** There are exactly two places in
-//!   this crate that need one — `secret.rs`'s allocation and its drop — because a bug
-//!   there takes down the whole node rather than one process.
+//! Keep normal scheduler calls short. `AshVaultRustler.Cipher` sends large
+//! payloads to the `*_dirty` functions. See the README for the size threshold.
 //!
-//! ## What is deliberately *not* here
+//! Document the safety requirements of every unsafe block in `secret.rs`.
+//! A memory error here can crash the VM.
 //!
-//! No tombstone logic, no TTL policy, no decision about whether a scope is destroyed.
-//! Those live in `AshVault.KeyProviders.Cached`, in Elixir, where they can be read and
-//! reviewed by the people who care about them most.
+//! `AshVault.KeyProviders.Cached` handles tombstones and chooses the TTLs.
 
 mod cache;
 mod crypto;

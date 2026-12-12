@@ -1,17 +1,11 @@
-//! Page-aligned, `mlock`ed, zero-on-drop storage for key material.
+//! Page-aligned key storage with best-effort locking and zeroing on drop.
 //!
-//! This is the only reason the package exists. The BEAM cannot zero a binary: "evicting"
-//! a key drops a reference and the garbage collector decides the rest. Here, a key lives
-//! in an allocation this crate owns, which is:
+//! The BEAM can drop a reference to a key binary but can't overwrite every copy.
+//! Owning this allocation lets us wipe the cache's copy before freeing it.
 //!
-//! * **page-aligned and page-sized**, so `mlock`/`munlock` affect this allocation and
-//!   nothing else. `region::lock` rounds to page boundaries, so locking a 32-byte buffer
-//!   inside a shared page would also *unlock* whatever else lives on that page when the
-//!   guard drops. Owning a whole page removes that hazard entirely, at a cost of one page
-//!   per cached key.
-//! * **locked into RAM** where the OS allows it, so the key cannot be written to swap or
-//!   a hibernation image.
-//! * **overwritten on drop**, before the allocator can hand the memory to anyone else.
+//! `region::lock` rounds to page boundaries. Give each key its own page so dropping
+//! one lock guard can't unlock another key. If the OS refuses the lock, the buffer
+//! still gets wiped on drop.
 
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::ptr::NonNull;

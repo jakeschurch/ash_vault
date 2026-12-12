@@ -1,25 +1,12 @@
-# Publish `ash_vault` and `ash_vault_rustler` to Hex together, from one tag:
+# Push a matching v<version> tag to publish both Hex packages. The two Mix
+# versions must agree. Branch dispatches can only run a dry run.
 #
-#     git tag v0.3.0 && git push origin v0.3.0
+# Test both packages, then attach all six native builds before publishing.
+# Reuse a complete release because rebuilding would change consumers' checksums.
+# Publish ash_vault first so the Rustler package can resolve it from Hex.
 #
-# The two packages are versioned in lockstep. The tag, `version:` in `mix.exs` and
-# `@version` in `ash_vault_rustler/mix.exs` must all agree, or nothing is published.
-#
-# Order matters, and every step gates the next:
-#
-#   1. prepare — check the versions; see whether the NIF release already exists
-#   2. test    — both packages, no services
-#   3. nif     — build and attach the six NIF artifacts, only if the release is missing.
-#                Never rebuild an existing one: builds are not bit-reproducible, so new
-#                artifacts would silently invalidate the published checksums.
-#   4. publish — ash_vault, then regenerate the NIF checksum against the live release,
-#                then ash_vault_rustler against ash_vault *from Hex*
-#
-# `workflow_dispatch` is a dry run by default: it tests and builds `ash_vault` with
-# `mix hex.publish --dry-run`. The rustler half cannot be dry-run before `ash_vault`
-# exists on Hex, because its Hex dependency does not resolve yet.
-#
-# Needs the `HEX_API_KEY` repository secret (`mix hex.user key generate`).
+# A dry run tests both packages and checks publication of the parent only.
+# Live publishing needs the HEX_API_KEY repository secret.
 name: Release
 
 on:
@@ -73,7 +60,7 @@ jobs:
         id: mode
         shell: bash
         run: |
-          # A tag push publishes. A manual run publishes only when dry_run is unticked.
+          # Manual publication also requires a matching tag.
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" != "false" ]; then
             echo "dry_run=true" >> "$GITHUB_OUTPUT"
           elif [ "$GITHUB_REF_TYPE" != "tag" ]; then
