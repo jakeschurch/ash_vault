@@ -195,7 +195,10 @@ defmodule AshVault.Errors.ProviderUnavailable do
 
   Unlike the other errors in this namespace, this one is generally retryable.
 
-  The one reason that is **not** retryable is `{:not_started, app}`: an OTP application
+  A lost response to rotation (`{:rotation_unconfirmed, reason}`) requires checking
+  the current version before attempting another rotation.
+
+  Another reason that is **not** retryable is `{:not_started, app}`: an OTP application
   the provider needs is not running. That is a deployment fault in the *host*
   application, the backend was never contacted, and no amount of retrying will start an
   application. It is reported here, rather than as a bare transport failure, because the
@@ -203,6 +206,10 @@ defmodule AshVault.Errors.ProviderUnavailable do
   """
 
   use Splode.Error, fields: [:provider, :reason], class: :invalid
+
+  def message(%{provider: provider, reason: {:rotation_unconfirmed, _}}) do
+    "Key provider #{inspect(provider)} could not confirm rotation. Check the current key version before retrying."
+  end
 
   def message(%{provider: provider, reason: {:not_started, app}}) do
     """

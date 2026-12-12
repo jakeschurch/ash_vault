@@ -95,6 +95,40 @@ defmodule Mix.Tasks.AshVault.BackfillTest do
       assert output =~ "in 3 batch(es)"
     end
 
+    test "a write committed after the batch read survives backfill" do
+      org = org()
+      [row] = seed(org, 1)
+      ref = make_ref()
+      on_exit(fn -> :telemetry.detach(ref) end)
+
+      :ok =
+        :telemetry.attach(
+          ref,
+          [:ash_vault, :encrypt, :stop],
+          fn _, _, _, _ ->
+            :telemetry.detach(ref)
+
+            Task.async(fn ->
+              row
+              |> Ash.Changeset.for_update(:update, %{email: "latest@example.com"}, tenant: org)
+              |> Ash.update!()
+            end)
+            |> Task.await()
+          end,
+          nil
+        )
+
+      assert {:error, error, %{done: 0, resume_from: nil}} =
+               AshVault.Backfill.run(LegacyUser, :email, tenant: org)
+
+      assert Exception.message(error) =~ "changed during backfill"
+
+      assert %{email: "latest@example.com"} =
+               LegacyUser |> Ash.Query.load(:email) |> Ash.read_one!(tenant: org)
+
+      assert {:ok, %{done: 0}} = AshVault.Backfill.run(LegacyUser, :email, tenant: org)
+    end
+
     test "a second run is a no-op — the ciphertext bytes are untouched" do
       org = org()
       seed(org, 5)
@@ -131,6 +165,21 @@ defmodule Mix.Tasks.AshVault.BackfillTest do
   end
 
   describe "encrypt_nil?: false" do
+    test "a retry cannot restore a cleared value" do
+      org = org()
+
+      row =
+        LegacyUser
+        |> Ash.Changeset.for_create(:create, %{org_id: org, legacy_ssn: "old"}, tenant: org)
+        |> Ash.create!()
+
+      assert {:ok, %{done: 1}} = AshVault.Backfill.run(LegacyUser, :ssn, tenant: org)
+      row |> Ash.Changeset.for_update(:update_atomic, %{ssn: nil}, tenant: org) |> Ash.update!()
+
+      assert {:ok, %{done: 0}} = AshVault.Backfill.run(LegacyUser, :ssn, tenant: org)
+      assert %{legacy_ssn: nil, encrypted_ssn: nil} = Ash.read_one!(LegacyUser, tenant: org)
+    end
+
     test "skips rows whose plaintext source is NULL, and still converges" do
       org = org()
 

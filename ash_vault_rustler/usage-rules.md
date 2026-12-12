@@ -37,13 +37,16 @@ The native cache zeroes its authoritative copy on eviction. Returning a binary s
 copies key material onto the BEAM heap, where it cannot be synchronously zeroed.
 For opaque handles, wrap a byte-returning provider with
 `use AshVaultRustler.KeyProviders.Opaque, provider: MyApp.Keys` and use the native
-cipher and registry above. Importing a key still passes through the BEAM; handles
-do not eliminate that boundary or protect a compromised application.
+cipher and registry above. For cache hits, wrap a Cached byte provider with Opaque.
+The vault's `cache:` option over Opaque bypasses caching for key handles. Each read
+through Opaque imports a binary into a fresh handle, even when the byte cache hits.
+Vault setup and supervision follow both wrappers to the underlying provider.
 
 ## Size locked memory by entries
 
 Each key occupies a page-aligned allocation, typically 4 KiB. `max_bytes` counts key
 bytes, not locked pages; size `max_entries` against the process's `RLIMIT_MEMLOCK`.
+Tombstones count in `stats/1` but consume no key slots under `max_entries`.
 `mlock` is best effort. Monitor `AshVaultRustler.mlock_status/0` and investigate a
 nonzero `failed` count; do not claim that every key page is unswappable.
 

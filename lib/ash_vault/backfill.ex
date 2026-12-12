@@ -1,6 +1,6 @@
 defmodule AshVault.Backfill do
   @moduledoc """
-  The online backfill engine behind `mix ash_vault.backfill` and `mix ash_vault.verify`.
+  The batch migration engine behind `mix ash_vault.backfill` and `mix ash_vault.verify`.
 
   It turns an existing plaintext column into ciphertext in the resource's
   `encrypted_<field>` column, one committed batch at a time, and never wraps the whole
@@ -23,7 +23,7 @@ defmodule AshVault.Backfill do
 
   When the field is configured `encrypt_nil?: false`, a `nil` source value legitimately
   stores SQL NULL in the encrypted column. Those rows would match the NULL filter forever,
-  so they are excluded with `source IS NOT NULL` and reported as `skipped_nil_source`.
+  so they are excluded with `source IS NOT NULL`.
 
   ## Why backfilled rows decrypt through the ordinary read path
 
@@ -38,8 +38,10 @@ defmodule AshVault.Backfill do
   ## The write
 
   One `Ash.bulk_update/4` per batch, `strategy: [:stream]`, `transaction: :all` (so the
-  batch, and only the batch, is a transaction), `return_records?: false`, `authorize?:
-  false` and `skip_unknown_inputs: :*`. The per-row attributes are applied through the
+  batch, and only the batch, is a transaction), `authorize?: false` and
+  `skip_unknown_inputs: :*`. Each update checks the source value and the empty target
+  again at write time. We request the primary keys to detect skipped conflicts and stop
+  before advancing the cursor. The per-row attributes are applied through the
   `:transform_changeset` hook — a single bulk `input` map cannot carry different
   ciphertext per row.
 
@@ -82,7 +84,7 @@ defmodule AshVault.Backfill do
           primary_key: atom(),
           tenant: term(),
           domain: module() | nil,
-          action: atom(),
+          action: atom() | nil,
           batch_size: pos_integer(),
           dry_run?: boolean(),
           resume_from: term(),
@@ -103,13 +105,14 @@ defmodule AshVault.Backfill do
   def plan(resource, field, opts \\ []) do
     lookup? = !!opts[:lookup?]
 
-    with :ok <- ensure_extension(resource),
+    with {:ok, batch_size} <- batch_size(opts[:batch_size]),
+         :ok <- ensure_extension(resource),
          {:ok, encrypted} <- fetch_encrypted_field(resource, field),
          :ok <- ensure_searchable(resource, field, encrypted, lookup?, opts),
          {:ok, source} <- fetch_source(resource, field, encrypted, opts, lookup?),
          {:ok, primary_key} <- fetch_primary_key(resource),
-         {:ok, action} <- fetch_action(resource, opts),
-         {:ok, vault, scope} <- resolve_vault(resource, field, opts[:tenant]) do
+         {:ok, action} <- if(opts[:verify?], do: {:ok, nil}, else: fetch_action(resource, opts)),
+         {:ok, vault, scope} <- resolve_vault(resource, field, opts) do
       searchable? = AshVault.Info.searchable?(resource, field)
 
       {:ok,
@@ -127,7 +130,7 @@ defmodule AshVault.Backfill do
          tenant: opts[:tenant],
          domain: opts[:domain],
          action: action,
-         batch_size: opts[:batch_size] || @default_batch_size,
+         batch_size: batch_size,
          dry_run?: !!opts[:dry_run?],
          resume_from: opts[:resume_from],
          sample: opts[:sample],
@@ -169,9 +172,8 @@ defmodule AshVault.Backfill do
   Check that the key provider is reachable for this plan's scope *before* any row is
   written.
 
-  Returns `{:ok, :ready | {:current, version}}`. A dry run only probes (it must never
-  mint key material); a real run resolves the current key, minting version 1 on first use
-  exactly as an ordinary write would.
+  Verification and dry runs probe version 1 without requesting a current key. A write
+  resolves the current key, minting version 1 on first use as an ordinary write would.
   """
   @spec check_provider(plan()) :: {:ok, term()} | {:error, Exception.t()}
   def check_provider(%{provider: provider, scope: scope} = plan) do
@@ -181,8 +183,11 @@ defmodule AshVault.Backfill do
       {:error, :destroyed} ->
         {:error, KeyDestroyed.exception(scope: scope, key_version: nil)}
 
-      {:error, :not_found} when plan.dry_run? ->
+      {:error, :not_found} when plan.dry_run? or is_nil(plan.action) ->
         {:ok, :not_minted}
+
+      {:ok, _} when plan.dry_run? or is_nil(plan.action) ->
+        {:ok, :ready}
 
       {:error, reason} when reason not in [:not_found] ->
         {:error, provider_error(provider, Runtime.map_provider_error(reason, scope, ctx))}
@@ -374,6 +379,8 @@ defmodule AshVault.Backfill do
 
   defp write_batch(plan, records, attributes) do
     records = Enum.filter(records, &Map.has_key?(attributes, Map.fetch!(&1, plan.primary_key)))
+    source = plan.source || plan.encrypted_field
+    target = if plan.lookup?, do: plan.lookup_field, else: plan.encrypted_field
 
     result =
       Ash.bulk_update(
@@ -384,7 +391,8 @@ defmodule AshVault.Backfill do
           resource: plan.resource,
           strategy: [:stream],
           transaction: :all,
-          return_records?: false,
+          return_records?: true,
+          select: [plan.primary_key],
           return_errors?: true,
           stop_on_error?: true,
           notify?: false,
@@ -396,19 +404,33 @@ defmodule AshVault.Backfill do
           transform_changeset: fn changeset ->
             pk = Map.fetch!(changeset.data, plan.primary_key)
 
-            attributes
-            |> Map.fetch!(pk)
-            |> Enum.reduce(changeset, fn {name, value}, changeset ->
-              Ash.Changeset.force_change_attribute(changeset, name, value)
-            end)
+            value = Map.fetch!(changeset.data, source)
+            original = if is_nil(value), do: [is_nil: true], else: [eq: value]
+
+            changeset
+            |> Ash.Changeset.filter([{target, [is_nil: true]}, {source, original}])
+            |> Ash.Changeset.force_change_attributes(Map.fetch!(attributes, pk))
           end
         ] ++ read_opts(plan)
       )
 
     case result do
-      %Ash.BulkResult{status: :success} -> :ok
-      %Ash.BulkResult{errors: [error | _]} -> {:error, error}
-      %Ash.BulkResult{} = other -> {:error, Ash.Error.to_error_class(other.errors || [])}
+      %Ash.BulkResult{status: :success, records: written}
+      when length(written) == length(records) ->
+        :ok
+
+      # Ash's streamed bulk update silently omits stale records from a successful batch.
+      %Ash.BulkResult{status: :success} ->
+        {:error,
+         ArgumentError.exception(
+           "A row changed during backfill. Pause writers and rerun the batch."
+         )}
+
+      %Ash.BulkResult{errors: [error | _]} ->
+        {:error, error}
+
+      %Ash.BulkResult{} = other ->
+        {:error, Ash.Error.to_error_class(other.errors || [])}
     end
   rescue
     error -> {:error, error}
@@ -543,7 +565,7 @@ defmodule AshVault.Backfill do
     case Map.fetch!(record, plan.encrypted_field) do
       nil ->
         if is_nil(expected) and not plan.encrypt_nil? do
-          :ok
+          check_value(plan, record, pk, nil, nil)
         else
           {:mismatch, %{primary_key: pk, reason: :not_backfilled}}
         end
@@ -575,15 +597,12 @@ defmodule AshVault.Backfill do
   # whose spelling differs from its normalized form, which under `normalize:
   # :downcase_trim` is most of them.
   defp check_value(plan, record, pk, expected, actual) do
-    case AshVault.Lookup.normalize_for(plan.resource, plan.field, expected) do
-      # Not comparable — a custom normalizer over a non-binary type, the same case
-      # `check_normalization/4` declines to judge. Compare the raw values and skip the
-      # token rather than guess at either.
+    with {:ok, normalized} <- AshVault.Lookup.normalize_for(plan.resource, plan.field, expected),
+         {:ok, ^normalized} <- AshVault.Lookup.normalize(actual, :none) do
+      check_token(plan, record, pk, normalized)
+    else
       {:error, _reason} ->
-        match_or_mismatch(expected == actual, pk, :value_mismatch)
-
-      {:ok, ^actual} ->
-        check_token(plan, record, pk, actual)
+        {:mismatch, %{primary_key: pk, reason: :normalization_failed}}
 
       {:ok, _normalized} ->
         {:mismatch, %{primary_key: pk, reason: :value_mismatch}}
@@ -596,24 +615,20 @@ defmodule AshVault.Backfill do
   # inverted; it can be *recomputed* from the value that was just decrypted, which is
   # exactly what a lookup does at query time.
   defp check_token(plan, record, pk, value) do
-    stored = Map.get(record, plan.lookup_field)
-    context = context(plan, record)
+    stored = Map.fetch!(record, plan.lookup_field)
 
-    case AshVault.Lookup.token_for_normalized(plan.resource, plan.field, value, context) do
-      {:ok, nil} ->
-        :ok
-
-      {:ok, ^stored} ->
-        :ok
-
-      {:ok, _token} when is_nil(stored) ->
-        {:mismatch, %{primary_key: pk, reason: :lookup_missing}}
-
-      {:ok, _token} ->
-        {:mismatch, %{primary_key: pk, reason: :lookup_mismatch}}
-
-      {:error, error} ->
-        {:mismatch, %{primary_key: pk, reason: :lookup_failed, error: error}}
+    if is_nil(stored) do
+      match_or_mismatch(is_nil(value), pk, :lookup_missing)
+    else
+      case AshVault.Lookup.token_for_normalized(
+             plan.resource,
+             plan.field,
+             value,
+             read_context(plan)
+           ) do
+        {:ok, token} -> match_or_mismatch(stored == token, pk, :lookup_mismatch)
+        {:error, error} -> {:mismatch, %{primary_key: pk, reason: :lookup_failed, error: error}}
+      end
     end
   end
 
@@ -711,6 +726,12 @@ defmodule AshVault.Backfill do
   defp maybe_put(opts, key, value), do: Keyword.put(opts, key, value)
 
   # -- validation -------------------------------------------------------------
+
+  defp batch_size(nil), do: {:ok, @default_batch_size}
+  defp batch_size(n) when is_integer(n) and n > 0, do: {:ok, n}
+
+  defp batch_size(_),
+    do: {:error, ArgumentError.exception("--batch-size must be a positive integer")}
 
   defp ensure_extension(resource) do
     if Code.ensure_loaded?(resource) and
@@ -861,13 +882,18 @@ defmodule AshVault.Backfill do
                "Pass `--action NAME` naming an update action declared `require_atomic? false`."
          )}
 
+      not Ash.DataLayer.data_layer_can?(resource, :changeset_filter) ->
+        {:error,
+         ArgumentError.exception("backfill requires a data layer supporting conditional updates")}
+
       true ->
         {:ok, action.name}
     end
   end
 
-  defp resolve_vault(resource, field, tenant) do
-    ash_context = %{tenant: tenant, actor: nil, source_context: %{}, phase: :write}
+  defp resolve_vault(resource, field, opts) do
+    phase = if opts[:verify?], do: :read, else: :write
+    ash_context = %{tenant: opts[:tenant], actor: nil, source_context: %{}, phase: phase}
     vault = AshVault.Info.vault!(resource, ash_context)
 
     context = %AshVault.Context{

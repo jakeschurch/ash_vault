@@ -193,10 +193,7 @@ defmodule AshVault.Transformers.SetupEncryption do
 
   defp add_prefer_vault_copy(other, _field, _stored_as), do: other
 
-  # An upsert lists the columns it overwrites on conflict. One that rewrites the legacy
-  # column but not the ciphertext would leave the AshVault copy holding the previous
-  # value while the legacy column moves on — the stale-copy bug this mode exists to make
-  # impossible — so the ciphertext column is added wherever the legacy one is listed.
+  # Keep the legacy/ciphertext and ciphertext/lookup pairs together on conflict.
   defp add_upsert_fields({:ok, dsl}, name, encrypted) do
     dsl
     |> Ash.Resource.Info.actions()
@@ -414,6 +411,7 @@ defmodule AshVault.Transformers.SetupEncryption do
     )
     |> add_lookup_identity(field, lookup)
     |> add_lookup_action(field, attribute)
+    |> add_upsert_fields(AshVault.encrypted_field_name(dsl, field.name), lookup)
   end
 
   # `keys: [:email_lookup]` ONLY.

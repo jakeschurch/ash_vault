@@ -1,8 +1,10 @@
 defmodule Mix.Tasks.AshVault.Backfill do
-  @shortdoc "Encrypt an existing plaintext column, online, in committed batches"
+  @shortdoc "Encrypt an existing plaintext column in committed batches"
 
   @moduledoc """
-  Encrypt an existing plaintext column into its `encrypted_<field>` column, online.
+  Encrypt an existing plaintext column into its `encrypted_<field>` column. Pause
+  readers and writers before renaming the source and keep them paused through
+  verification. Reads of the new field have no plaintext fallback.
 
   This is step 3 of the *expand / backfill / cut over / contract* migration:
 
@@ -16,8 +18,8 @@ defmodule Mix.Tasks.AshVault.Backfill do
        irreversible step*; do it only after a clean verify.
     6. **Contract** — drop the plaintext column in a later migration.
 
-  There is no decrypt-back mode. Until step 6 the plaintext column is still there, which
-  is the rollback.
+  Once encrypted writes resume, the plaintext column can be stale. Never reset
+  ciphertext from it without first determining which value is current.
 
   ## Usage
 
@@ -32,7 +34,7 @@ defmodule Mix.Tasks.AshVault.Backfill do
 
   Populates the deterministic `<field>_lookup` column of a `searchable?: true` field for
   rows that already hold ciphertext — after adding `searchable?: true` to an existing
-  encrypted field, or after deliberately re-keying the provider's lookup secret.
+  encrypted field. Existing non-NULL tokens are skipped.
 
   It reads, decrypts, normalizes, hashes, and writes **only** the token column. The
   ciphertext is never rewritten: a fresh nonce would churn a column this mode has no
@@ -47,17 +49,15 @@ defmodule Mix.Tasks.AshVault.Backfill do
   > rather than writing the inconsistency. Reconciling the two requires re-encrypting, and
   > by this point there is no plaintext column left to re-encrypt from.
 
-  Rotating a lookup key is this task, not `mix ash_vault.rotate`. `rotate` mints a new
-  data key version and deliberately leaves every token alone — if it moved them, every
-  existing row would silently stop being findable.
+  Changing a lookup key requires a separate rebuild of all affected tokens.
+  `mix ash_vault.rotate` rotates the data key and leaves tokens valid.
 
   > #### It is NOT part of an ordinary backfill {: .info}
   >
   > Back-filling a `searchable?: true` field writes the ciphertext **and** its token in
   > the same batch, through `AshVault.write_attributes/4` — the same function an ordinary
-  > create or update calls. `--lookup` is for the two cases where the ciphertext is
-  > already there and only the token is missing: retro-fitting `searchable?: true` onto a
-  > populated column, and rotating the provider's lookup secret.
+  > create or update calls. Use `--lookup` when the ciphertext is already present
+  > and only the token is missing.
 
   Like the ciphertext backfill it is resumable and idempotent with no state file: it
   selects only rows whose token `IS NULL` and whose ciphertext `IS NOT NULL`, so a
@@ -68,7 +68,7 @@ defmodule Mix.Tasks.AshVault.Backfill do
   ## Options
 
       --from ATTR          plaintext source attribute (default: the field's `backfill_from`)
-      --batch-size N       rows per committed transaction (default 500)
+      --batch-size N       positive number of rows per committed transaction (default 500)
       --tenant TENANT      required when the key scope is `:tenant`
       --all-tenants MFA    zero-arity `Module.function/0` listing tenants
       --domain MODULE      Ash domain (inferred from `:ash_domains` when omitted)
@@ -92,6 +92,9 @@ defmodule Mix.Tasks.AshVault.Backfill do
     * Only rows whose encrypted column `IS NULL` are selected, so a re-run is a no-op and
       an interrupted run resumes with no state file.
     * Each batch is its own transaction. The table is never wrapped in one.
+    * Updates require an unchanged source and an empty target. If another writer
+      changed a row, the task stops. Other rows in the batch may already be committed.
+      Pause writers and retry from the last completed batch.
     * The key provider is checked **before** the first batch; an unreachable provider
       fails with `ProviderUnavailable` rather than half a written table. If it goes away
       mid-run, the task stops at the batch boundary and prints the exact resume command.
@@ -240,7 +243,7 @@ defmodule Mix.Tasks.AshVault.Backfill do
   defp resume_hint(resource, field, tenant, stats, opts) do
     """
 
-    Stopped at a batch boundary. #{stats.done} row(s) are committed; the rest are untouched.
+    Stopped after #{stats.done} row(s) in completed batches. Check for concurrent writes.
     Resume with:
 
         mix ash_vault.backfill #{inspect(resource)} #{field}#{resume_args(tenant, stats, opts)}

@@ -121,6 +121,10 @@ An unprovisioned or ambiguous namespace fails closed; never bypass that by minti
 manually. `--rollback` requires writers stopped and refuses retired scopes or an occupied
 legacy destination. Do not run older application versions during this migration.
 
+After an OpenBao rotation returns `{:rotation_unconfirmed, _}`, check the current
+version before retrying. The server may already have rotated. Both OpenBao providers
+disable automatic retries for rotation requests.
+
 ## Key caching: leave it off
 
 `cache: true` (or `cache: [ttl: ..., max_entries: ...]`) wraps the provider in a TTL cache.
@@ -132,6 +136,11 @@ for any destroy that does not go through your vault. If you enable it:
 - Destroy through `AshVault.destroy_keys!/3` (it evicts synchronously), never by deleting
   keys out of band.
 - `cache: true` over `Memory` is refused with a warning (pointless).
+
+`setup/0` and `child_specs/0` follow Cached and AshVaultRustler.KeyProviders.Opaque
+from the innermost provider out. For opaque keys, wrap the Cached byte provider in
+Opaque. Each read still imports the binary into a fresh handle. A vault-level
+`cache:` around Opaque skips caching those handles.
 
 Cache backends must treat the generation returned by `fetch/3` as an opaque token
 and require that exact token in `put/6`. Fence both scope eviction and cache lifetime:

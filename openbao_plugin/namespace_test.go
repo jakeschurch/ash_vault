@@ -20,11 +20,25 @@ func TestNamespaceMigrationPreservesAllVersionsAndRollback(t *testing.T) {
 	s := testStorage(t)
 	b := testBackend(t, s)
 	initialize(t, b, s)
-	before := map[string]interface{}{}
+	export := func(name, version string) string {
+		t.Helper()
+		resp := mustCall(t, b, s, logical.ReadOperation, "export/encryption-key/"+name+"/"+version, nil)
+		if resp == nil {
+			t.Fatalf("missing export for %s version %s", name, version)
+		}
+		keys, ok := resp.Data["keys"].(map[string]string)
+		if !ok || keys[version] == "" {
+			t.Fatalf("empty export for %s version %s", name, version)
+		}
+		return keys[version]
+	}
+	before := map[string][2]string{}
 	for _, suffix := range purposes {
-		create(t, b, s, legacyBinary+suffix, true)
-		before[suffix] = mustCall(t, b, s, logical.ReadOperation, "export/encryption-key/"+legacyBinary+suffix+"/1", nil).Data["keys"]
-		mustCall(t, b, s, logical.UpdateOperation, "keys/"+legacyBinary+suffix+"/rotate", nil)
+		name := legacyBinary + suffix
+		create(t, b, s, name, true)
+		first := export(name, "1")
+		mustCall(t, b, s, logical.UpdateOperation, "keys/"+name+"/rotate", nil)
+		before[suffix] = [2]string{first, export(name, "2")}
 	}
 	enc := mustCall(t, b, s, logical.UpdateOperation, "encrypt/"+legacyBinary, map[string]interface{}{"plaintext": "c2VjcmV0", "key_version": 1, "associated_data": "YWFk"})
 	r, _ := call(b, s, logical.UpdateOperation, "ashvault/retire/"+legacyBinary, map[string]interface{}{"key_profile": "native"})
@@ -34,11 +48,10 @@ func TestNamespaceMigrationPreservesAllVersionsAndRollback(t *testing.T) {
 	migrate(t, b, s, false)
 	assertAbsent(t, s, legacyBinary)
 	for _, suffix := range purposes {
-		got := mustCall(t, b, s, logical.ReadOperation, "export/encryption-key/"+escapedBinary+suffix+"/1", nil).Data["keys"]
-		if before[suffix].(map[string]string)["1"] != got.(map[string]string)["1"] {
-			t.Fatal("historical key changed")
+		name := escapedBinary + suffix
+		if before[suffix] != [2]string{export(name, "1"), export(name, "2")} {
+			t.Fatalf("migration changed key material for %s", name)
 		}
-		mustCall(t, b, s, logical.ReadOperation, "export/encryption-key/"+escapedBinary+suffix+"/2", nil)
 	}
 	dec := mustCall(t, b, s, logical.UpdateOperation, "decrypt/"+escapedBinary, map[string]interface{}{"ciphertext": enc.Data["ciphertext"], "associated_data": "YWFk"})
 	if dec.Data["plaintext"] != "c2VjcmV0" {
@@ -52,9 +65,9 @@ func TestNamespaceMigrationPreservesAllVersionsAndRollback(t *testing.T) {
 	migrate(t, b, s, true)
 	assertAbsent(t, s, escapedBinary)
 	for _, suffix := range purposes {
-		got := mustCall(t, b, s, logical.ReadOperation, "export/encryption-key/"+legacyBinary+suffix+"/1", nil).Data["keys"]
-		if before[suffix].(map[string]string)["1"] != got.(map[string]string)["1"] {
-			t.Fatal("rollback changed key material")
+		name := legacyBinary + suffix
+		if before[suffix] != [2]string{export(name, "1"), export(name, "2")} {
+			t.Fatalf("rollback changed key material for %s", name)
 		}
 	}
 	migrate(t, b, s, true)

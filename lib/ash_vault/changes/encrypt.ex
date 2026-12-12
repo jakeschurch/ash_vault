@@ -40,8 +40,37 @@ defmodule AshVault.Changes.Encrypt do
         :error ->
           changeset
       end
+      |> validate_upsert(field)
     end)
   end
+
+  # Ash expands call-site overrides after the DSL transformer runs. Some data
+  # layers also replace explicitly listed columns when the argument is absent.
+  defp validate_upsert(
+         %{action_type: :create, context: %{private: %{upsert_fields: fields}}} = changeset,
+         field
+       )
+       when is_list(fields) do
+    config = AshVault.Info.encrypted_field(changeset.resource, field)
+    encrypted = AshVault.encrypted_field_name(AshVault.Info.stored_as(config))
+    lookup = if config.searchable?, do: AshVault.lookup_field_name(field)
+    source = if is_nil(changeset.attributes[encrypted]), do: config.backfill_from
+    columns = Enum.reject([encrypted, lookup, source], &is_nil/1)
+
+    if Enum.any?(columns, &(&1 in fields)) and not Enum.all?(columns, &(&1 in fields)) do
+      Ash.Changeset.add_error(
+        changeset,
+        Ash.Error.Changes.InvalidArgument.exception(
+          field: field,
+          message: "upsert_fields must include all or none of #{inspect(columns)}"
+        )
+      )
+    else
+      changeset
+    end
+  end
+
+  defp validate_upsert(changeset, _field), do: changeset
 
   @doc false
   @impl Ash.Resource.Change

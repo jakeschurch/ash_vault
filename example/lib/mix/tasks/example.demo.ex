@@ -54,10 +54,7 @@ defmodule Mix.Tasks.Example.Demo do
   @impl Mix.Task
   def run(_args) do
     Backup.available?() ||
-      Mix.raise("""
-      `docker exec <pg container> pg_dump` does not work, so step 7 cannot run.
-      Set PGCONTAINER if your PostgreSQL container is not `foundrybox-postgres-1`.
-      """)
+      Mix.raise("Run the demo inside nix develop with pg_dump and psql on PATH.")
 
     banner()
 
@@ -176,7 +173,17 @@ defmodule Mix.Tasks.Example.Demo do
     ])
 
     needles = [@a_email, @a_phone, @b_email, @b_phone]
-    found = needles_in_database(needles)
+
+    blobs =
+      query!(
+        "SELECT encrypted_email FROM users UNION ALL SELECT encrypted_phone FROM contacts",
+        []
+      )
+
+    found =
+      Enum.filter(needles, fn needle ->
+        Enum.any?(blobs, fn [blob] -> is_binary(blob) and String.contains?(blob, needle) end)
+      end)
 
     say([
       "",
@@ -429,11 +436,15 @@ defmodule Mix.Tasks.Example.Demo do
 
     # Positive controls first. "No plaintext in the dump" is a worthless claim about a
     # dump that is empty, schema-only, or of the wrong database.
+    unless String.contains?(dump, org_a) and String.contains?(dump, org_b) do
+      Mix.raise("The dump is missing a demo organization. Stopping before erasure and restore.")
+    end
+
     key_a = current_key!(org_a)
     key_b = current_key!(org_b)
 
     say([
-      "  pg_dump (run inside the PostgreSQL container, written to a host file)",
+      "  pg_dump (using the Example.Repo connection)",
       "    #{dump_path}  #{byte_size(dump)} bytes",
       "",
       "  positive controls — the rows really are in there:",
@@ -701,16 +712,6 @@ defmodule Mix.Tasks.Example.Demo do
   defp key_in_dump?(dump, key) do
     String.contains?(dump, key) or String.contains?(dump, Base.encode16(key, case: :lower)) or
       String.contains?(dump, Base.encode64(key))
-  end
-
-  defp needles_in_database(needles) do
-    blobs =
-      query!("SELECT encrypted_email FROM users", []) ++
-        query!("SELECT encrypted_phone FROM contacts", [])
-
-    haystack = blobs |> Enum.map(fn [blob] -> blob end) |> Enum.join()
-
-    Enum.filter(needles, &String.contains?(haystack, &1))
   end
 
   defp query!(sql, params), do: Repo.query!(sql, params).rows

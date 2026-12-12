@@ -266,7 +266,7 @@ such as `MyApp.Accounts.list_tenant_ids` plus `/0`, that returns a list), `--dom
 | `mix ash_vault.local.init` | create and initialise a `Local` key root | no |
 | `mix ash_vault.key_info` | show key name, version, timestamps, tombstone state | no |
 | `mix ash_vault.rotate` | mint a new key version | no |
-| `mix ash_vault.backfill` | encrypt an existing plaintext column, online | no |
+| `mix ash_vault.backfill` | encrypt an existing plaintext column in batches | no |
 | `mix ash_vault.verify` | decrypt a sample and compare to the plaintext column | no |
 | `mix ash_vault.destroy_keys` | cryptographic erasure | **YES — irreversible** |
 
@@ -312,7 +312,7 @@ differs.
 |---|---|---|
 | `KeyDestroyed` | the key was crypto-erased; the data is gone by design | close the ticket |
 | `KeyNotFound` | no key and no tombstone for this scope/version | investigate the key store |
-| `ProviderUnavailable` | the key backend could not be reached | retry, then page |
+| `ProviderUnavailable` | the key backend could not be reached | check unconfirmed rotations before retrying, then page if needed |
 | `ProviderForbidden` | the key backend answered `403`: policy, token or address | fix the configuration; retrying cannot help |
 | `CiphertextIntegrityFailed` | **ciphertext integrity, not access control.** The stored bytes failed their AEAD tag check: modified, or read under a different key/tenant/resource/field. Nothing to do with actors, policies or `AshAuthentication` — AshVault authorizes nothing | treat as tampering unless a deploy explains it |
 | `KeySizeMismatch` | the provider's key size disagrees with the cipher | fix the config; retrying cannot help |
@@ -363,7 +363,12 @@ Key provider AshVault.KeyProviders.OpenBao is unavailable: %Req.TransportError{r
 
 **Meaning:** transport or backend failure. **This is the only retryable error in the list.**
 
-**Do:** retry. If it persists: check the key store is up and reachable, the token is valid
+**For OpenBao rotations**, check the current version before retrying an unconfirmed
+request. A lost response can mean the rotation already committed. The providers
+return `{:rotation_unconfirmed, reason}` for a transport failure on the rotation POST
+and disable automatic retries for that request.
+
+For ordinary reads, retry. If the error persists, check the key store is up and reachable, the token is valid
 and unexpired, the KV mount exists for
 OpenBao, the volume is mounted for `Local`. It also covers *corrupt or unreadable* state —
 a truncated `meta.json`, an unreadable tombstone — which is deliberate: a tombstone read

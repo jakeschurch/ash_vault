@@ -27,8 +27,8 @@ defmodule AshVaultRustler.KeyCache do
   the garbage collector's business, not ours. This backend bounds the lifetime of the
   *authoritative* copy; it does not eliminate the per-operation one.
 
-  Eliminating it needs `AshVaultRustler.KeyProviders.Opaque` together with
-  `AshVaultRustler.Cipher`, which pass a handle rather than bytes.
+  `AshVaultRustler.KeyProviders.Opaque` imports that binary into a fresh handle on
+  each read. `AshVaultRustler.Cipher` can use the handle directly.
 
   ## `mlock` is best effort, and it is charged per page
 
@@ -203,7 +203,8 @@ defmodule AshVaultRustler.KeyCache do
   end
 
   @doc """
-  Entry count and total cached key bytes.
+  Entry count and total cached key bytes. Tombstones count as entries in these
+  statistics and consume no key slots, so the count can exceed `:max_entries`.
   """
   @impl AshVault.KeyCache
   @spec stats(AshVault.KeyCache.name()) :: %{entries: non_neg_integer(), bytes: non_neg_integer()}

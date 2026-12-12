@@ -12,7 +12,7 @@ defmodule AshVault.Test.Rotation.World do
   @moduledoc """
   The in-memory world a rotation test runs against: the declared credentials and their
   saved state (the source), the staging slot and each consumer's copy (the delivery),
-  and failures to inject (`fail/1`: `:list`, `:save`, `:stage`, `:staged`,
+  and failures to inject (`fail/1`: `:list`, `:read`, `:save`, `:stage`, `:staged`,
   `{:deliver, name}`).
   """
   use Agent
@@ -124,6 +124,7 @@ defmodule AshVault.Test.RotatedCredential do
 
   use Ash.Resource,
     domain: AshVault.Test.RotationDomain,
+    primary_read_warning?: false,
     data_layer: Ash.DataLayer.Ets,
     extensions: [AshVault]
 
@@ -161,7 +162,17 @@ defmodule AshVault.Test.RotatedCredential do
   end
 
   actions do
-    defaults [:read, :destroy]
+    defaults [:destroy]
+
+    read :read do
+      primary? true
+
+      prepare fn query, _ ->
+        if AshVault.Test.Rotation.World.failing?(:read),
+          do: Ash.Query.add_error(query, "read unavailable"),
+          else: query
+      end
+    end
 
     create :issue do
       accept [:label, :expires_at]

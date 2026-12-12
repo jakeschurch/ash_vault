@@ -7,6 +7,19 @@ defmodule Mix.Tasks.AshVault.KeyInfoTest do
 
   alias AshVault.KeyProviders.Memory
 
+  defmodule History do
+    def get_key(scope, 2), do: {:error, scope}
+    def get_key(_, _), do: {:ok, :present}
+    def current_key(_), do: {:ok, %{version: 3, created_at: nil, key: :private}}
+  end
+
+  test "only confirmed absent versions are skipped, and rotation needs no history" do
+    alias AshVault.Mix.Shared
+    assert {:active, %{versions: [1, 3]}} = Shared.key_state(History, :not_found)
+    assert {:error, :timeout} = Shared.key_state(History, :timeout)
+    assert {:active, %{version: 3, created_at: nil}} == Shared.current_state(History, :timeout)
+  end
+
   setup do
     start_supervised!({Memory, name: Memory})
     :ok

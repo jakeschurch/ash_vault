@@ -79,6 +79,7 @@ struct ScopeState {
 #[derive(Default, Clone, Copy)]
 struct Counters {
     entries: usize,
+    tombstones: usize,
     bytes: usize,
 }
 
@@ -232,13 +233,14 @@ impl Cache {
             }
             None => {
                 counters.entries += 1;
+                counters.tombstones += usize::from(slot == Slot::Tombstone);
                 counters.bytes += bytes;
             }
         }
 
         drop(state);
 
-        if counters.entries > self.max_entries || counters.bytes > self.max_bytes {
+        if self.over_capacity(&counters) {
             self.trim(&mut counters);
         }
 
@@ -257,6 +259,7 @@ impl Cache {
             .values()
             .fold((0usize, 0usize), |(n, b), entry| (n + 1, b + entry.bytes));
 
+        counters.tombstones -= usize::from(state.slots.contains_key(&Slot::Tombstone));
         // `clear` drops every `Entry`, and each `Entry` drop zeroes its `SecretBuf`.
         // That happens inside this call, which is what makes `evict_scope/1` in Elixir a
         // synchronous erasure rather than a request to erase.
@@ -276,13 +279,17 @@ impl Cache {
             state.generation += 1;
         }
 
-        counters.entries = 0;
-        counters.bytes = 0;
+        *counters = Counters::default();
     }
 
     pub fn stats(&self) -> (u64, u64) {
         let counters = self.counters.lock().expect("cache counters poisoned");
         (counters.entries as u64, counters.bytes as u64)
+    }
+
+    // Match ETS: stats include tombstones, but they never consume a key slot.
+    fn over_capacity(&self, counters: &Counters) -> bool {
+        counters.entries - counters.tombstones > self.max_entries || counters.bytes > self.max_bytes
     }
 
     /// Drop least-recently-used entries until both bounds hold again.
@@ -292,11 +299,9 @@ impl Cache {
         let mut victims: Vec<(Vec<u8>, Slot, u64, usize)> = Vec::new();
 
         for state in self.scopes.iter() {
-            let scope = state.key().clone();
-
             for (slot, entry) in state.slots.iter() {
                 if slot.evictable_for_space() {
-                    victims.push((scope.clone(), *slot, entry.last_used, entry.bytes));
+                    victims.push((state.key().clone(), *slot, entry.last_used, entry.bytes));
                 }
             }
         }
@@ -304,16 +309,18 @@ impl Cache {
         victims.sort_by_key(|(_scope, _slot, last_used, _bytes)| *last_used);
 
         for (scope, slot, _last_used, bytes) in victims {
-            if counters.entries <= self.max_entries && counters.bytes <= self.max_bytes {
+            if !self.over_capacity(counters) {
                 break;
             }
 
-            if let Some(mut state) = self.scopes.get_mut(&scope) {
+            self.scopes.remove_if_mut(&scope, |_, state| {
                 if state.slots.remove(&slot).is_some() {
                     counters.entries = counters.entries.saturating_sub(1);
                     counters.bytes = counters.bytes.saturating_sub(bytes);
                 }
-            }
+                // A nonzero generation must still reject writes from before eviction.
+                state.slots.is_empty() && state.generation == 0
+            });
         }
     }
 }
@@ -492,6 +499,21 @@ mod tests {
     }
 
     #[test]
+    fn trim_reclaims_empty_scopes_but_preserves_generation_fences() {
+        let cache = Cache::new(2, 1 << 20);
+        cache.evict_scope(b"fenced");
+        cache.put(b"fenced", Slot::Current, &[1; 32], b"", None, 1);
+
+        for i in 0u32..100 {
+            cache.put(&i.to_le_bytes(), Slot::Current, &[2; 32], b"", None, 0);
+        }
+
+        assert_eq!(cache.stats(), (2, 64));
+        assert_eq!(cache.scopes.len(), 3);
+        assert!(!cache.put(b"fenced", Slot::Current, &[3; 32], b"", None, 0));
+    }
+
+    #[test]
     fn byte_bound_is_enforced_independently_of_the_entry_bound() {
         let cache = Cache::new(1000, 64);
 
@@ -514,6 +536,7 @@ mod tests {
         cache.put(b"b", Slot::Current, &[2u8; 32], b"", Some(60_000), 0);
         cache.put(b"c", Slot::Current, &[3u8; 32], b"", Some(60_000), 0);
 
+        assert_eq!(cache.stats(), (2, 32));
         assert!(matches!(
             cache.fetch(b"a", Slot::Tombstone),
             Fetched::Hit { .. }

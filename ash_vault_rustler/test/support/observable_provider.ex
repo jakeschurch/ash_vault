@@ -16,6 +16,12 @@ defmodule AshVaultRustler.Test.ObservableProvider do
 
   use Agent
 
+  @impl AshVault.KeyProvider
+  def setup do
+    send(self(), {:setup, __MODULE__})
+    :ok
+  end
+
   @doc "Start the provider. `:key_bytes` defaults to 32."
   @spec start_link(keyword()) :: Agent.on_start()
   def start_link(opts \\ []) do

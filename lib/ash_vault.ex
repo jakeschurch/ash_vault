@@ -72,8 +72,8 @@ defmodule AshVault do
   > moved the tokens, existing rows would silently stop being findable and `unique?`
   > would silently stop preventing duplicates.
   >
-  > Changing a lookup key is therefore a **backfill**, not a rotation —
-  > `mix ash_vault.backfill --lookup` — and there is deliberately no API for it here.
+  > Changing a lookup key requires a coordinated rebuild of every affected token.
+  > `mix ash_vault.backfill --lookup` fills missing tokens only.
 
   ## Rotating the `:mac` keyring
 
@@ -209,7 +209,8 @@ defmodule AshVault do
 
   @doc """
   Every backing attribute a write of `field` must set: the ciphertext, plus the lookup
-  token when the field is `searchable?`.
+  token when the field is `searchable?`. An explicit SQL NULL also clears a declared
+  `backfill_from` attribute so a retry cannot restore the previous value.
 
   Normalization happens **once**, here, and the same normalized value is both encrypted
   and hashed. Normalizing twice would be wrong for a custom `normalize:` MFA that is not
@@ -226,22 +227,36 @@ defmodule AshVault do
   def write_attributes(resource, field, value, %AshVault.Context{} = context) do
     searchable? = AshVault.Info.searchable?(resource, field)
 
-    with {:ok, value} <- maybe_normalize(resource, field, value, searchable?),
+    with {:ok, value} <- prepare_value(resource, field, value, searchable?),
          {:ok, blob} <- encrypt_value(resource, field, value, context),
          {:ok, token} <- maybe_token(resource, field, value, context, searchable?) do
       attributes = %{encrypted_field_name(resource, field) => blob}
 
-      if searchable? do
-        {:ok, Map.put(attributes, lookup_field_name(field), token)}
+      attributes =
+        if searchable?, do: Map.put(attributes, lookup_field_name(field), token), else: attributes
+
+      with nil <- blob,
+           %{backfill_from: source, legacy_of: nil} when not is_nil(source) <-
+             AshVault.Info.encrypted_field(resource, field) do
+        {:ok, Map.put(attributes, source, nil)}
       else
-        {:ok, attributes}
+        _ -> {:ok, attributes}
       end
     end
   end
 
-  defp maybe_normalize(_resource, _field, value, false), do: {:ok, value}
+  defp prepare_value(resource, field, nil, _searchable?) do
+    if Ash.Resource.Info.calculation(resource, field).allow_nil? do
+      {:ok, nil}
+    else
+      {:error,
+       Ash.Error.Changes.Required.exception(resource: resource, field: field, type: :argument)}
+    end
+  end
 
-  defp maybe_normalize(resource, field, value, true),
+  defp prepare_value(_resource, _field, value, false), do: {:ok, value}
+
+  defp prepare_value(resource, field, value, true),
     do: AshVault.Lookup.normalize_for(resource, field, value)
 
   defp maybe_token(_resource, _field, _value, _context, false), do: {:ok, nil}

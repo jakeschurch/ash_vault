@@ -109,6 +109,7 @@ Every reconcile, for each credential:
 
 | Failure | Effect |
 |---|---|
+| the current credential cannot be read | keep the schedule, report unhealthy and retry on the next reconcile (`Read`) |
 | issue or mint fails | nothing changes; the current credential stays (`Mint`) |
 | staging fails | the new row is revoked at once: nobody holds it (`Staging`) |
 | a delivery fails | retried next reconcile, for that consumer only (`Distribution`) |

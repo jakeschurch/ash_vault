@@ -45,7 +45,21 @@ defmodule AshVault.Calculations.Decrypt do
       |> Map.put(:field, opts[:plain_field])
 
     if decrypt_allowed?(opts[:decrypt_for], context, policy_context) do
-      decrypt(records, resource, opts, ctx)
+      calculation = Ash.Resource.Info.calculation(resource, opts[:plain_field])
+      vault = AshVault.Info.vault!(resource, ctx.ash_context)
+      encrypted_field = opts[:field]
+
+      records
+      |> Enum.reduce_while({:ok, []}, fn record, {:ok, acc} ->
+        case decrypt(Map.get(record, encrypted_field), vault, ctx, calculation) do
+          {:ok, value} -> {:cont, {:ok, [value | acc]}}
+          {:error, error} -> {:halt, {:error, error}}
+        end
+      end)
+      |> case do
+        {:ok, acc} -> {:ok, Enum.reverse(acc)}
+        error -> error
+      end
     else
       {:ok, Enum.map(records, fn _ -> forbidden(opts[:plain_field]) end)}
     end
@@ -63,34 +77,11 @@ defmodule AshVault.Calculations.Decrypt do
 
   defp forbidden(field), do: %Ash.ForbiddenField{field: field, type: :calculation}
 
-  defp decrypt(records, resource, opts, ctx) do
-    plain_field = opts[:plain_field]
-    encrypted_field = opts[:field]
+  defp decrypt(nil, _vault, _ctx, _calculation), do: {:ok, nil}
 
-    %{type: type, constraints: constraints} = Ash.Resource.Info.calculation(resource, plain_field)
-    # Always resolve the vault against the *normalized* ash_context, so a `fun/2` or MFA
-    # vault sees the same shape on the read path as it does on the write path.
-    vault = AshVault.Info.vault!(resource, ctx.ash_context)
+  defp decrypt(%Ash.ForbiddenField{} = forbidden, _vault, _ctx, _calculation),
+    do: {:ok, forbidden}
 
-    records
-    |> Enum.reduce_while({:ok, []}, fn record, {:ok, acc} ->
-      case Map.get(record, encrypted_field) do
-        nil ->
-          {:cont, {:ok, [nil | acc]}}
-
-        %Ash.ForbiddenField{} = forbidden ->
-          {:cont, {:ok, [forbidden | acc]}}
-
-        blob ->
-          case AshVault.decrypt_value(vault, blob, ctx, type, constraints) do
-            {:ok, value} -> {:cont, {:ok, [value | acc]}}
-            {:error, error} -> {:halt, {:error, error}}
-          end
-      end
-    end)
-    |> case do
-      {:ok, acc} -> {:ok, Enum.reverse(acc)}
-      {:error, error} -> {:error, error}
-    end
-  end
+  defp decrypt(blob, vault, ctx, calculation),
+    do: AshVault.decrypt_value(vault, blob, ctx, calculation.type, calculation.constraints)
 end

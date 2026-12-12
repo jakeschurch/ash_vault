@@ -44,12 +44,10 @@ defmodule AshVault.Lookup do
   HKDF is not in OTP, so `hkdf/4` implements RFC 5869 extract-and-expand directly on
   `:crypto.mac/4`. It is tested against the RFC's own vectors.
 
-  ## Rotating a lookup key is a backfill, not a rotation
+  ## Changing a lookup key
 
-  There is deliberately no `rotate_lookup_key` anywhere. Changing the lookup key — like
-  changing `normalize:` — invalidates every stored token, so it is a data migration:
-  destroy nothing, re-derive, and rewrite the column with `mix ash_vault.backfill
-  --lookup`.
+  Changing the lookup key invalidates every stored token. Plan a coordinated rebuild
+  across all affected fields. `mix ash_vault.backfill --lookup` only fills NULL tokens.
   """
 
   alias AshVault.Context
@@ -189,8 +187,6 @@ defmodule AshVault.Lookup do
     do: value |> Ash.CiString.value() |> as_binary(strategy)
 
   defp as_binary(value, _strategy) when is_binary(value), do: {:ok, value}
-
-  defp as_binary(nil, _strategy), do: {:ok, nil}
 
   defp as_binary(value, strategy) do
     {:error, {:not_a_binary, strategy, AshVault.Scope.describe(value)}}

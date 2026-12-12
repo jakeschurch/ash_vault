@@ -30,6 +30,8 @@ defmodule Mix.Tasks.Example.Setup do
 
   use Mix.Task
 
+  alias AshVault.KeyProviders.OpenBao
+
   @requirements ["app.config"]
 
   @impl Mix.Task
@@ -63,11 +65,9 @@ defmodule Mix.Tasks.Example.Setup do
     # and says what to do — but there is nothing to report if we just start it.
     {:ok, _apps} = Application.ensure_all_started(:req)
 
-    # One line, whichever provider is configured: `setup/0` initialises the Local key
-    # root, mounts OpenBao's KV-v2 tombstone engine, and is `:ok` for a provider that
-    # needs neither.
     case Example.Vault.current().setup() do
       :ok ->
+        if Example.Vault.key_provider() == OpenBao, do: check_transit!()
         Mix.shell().info("key provider ready: #{inspect(Example.Vault.key_provider())}")
 
       {:error, error} ->
@@ -76,6 +76,21 @@ defmodule Mix.Tasks.Example.Setup do
 
         #{Exception.message(error)}
         """)
+    end
+  end
+
+  defp check_transit! do
+    case OpenBao.Transport.read_meta(OpenBao, OpenBao.key_name("example-setup")) do
+      {:ok, _} ->
+        :ok
+
+      {:error, %{reason: :transit_mount_unavailable}} ->
+        Mix.raise(
+          "Transit is missing. Run `bao secrets enable transit` on the dev server and retry."
+        )
+
+      {:error, error} ->
+        Mix.raise(Exception.message(error))
     end
   end
 

@@ -47,6 +47,14 @@ defmodule AshVault.Acceptance.BackupRestoreTest do
     :ok
   end
 
+  @tag :tmp_dir
+  test "a failed restore leaves the shared schema and repo usable", %{tmp_dir: dir} do
+    path = Path.join(dir, "invalid.sql")
+    File.write!(path, "SELECT 1/0;")
+    assert_raise RuntimeError, ~r/psql .* exited/, fn -> Backup.restore!(path) end
+    assert :ok = Db.reset!()
+  end
+
   describe "§27 backup, crypto-erase, restore — AshVault.KeyProviders.Local" do
     test "restoring a pre-erasure pg_dump does not resurrect the erased tenant" do
       # The key root is deliberately outside the repository *and* outside the database.

@@ -43,7 +43,8 @@ MyApp.Accounts.get_user_by_email!("jake@example.com", tenant: org_id)
 ## `normalize:`
 
 `:none` (default), `:downcase`, `:downcase_trim`, `{Mod, :fun, extra_args}` or a 1-arity
-function; it must return a binary (else `AshVault.Errors.LookupNormalizationFailed`).
+function. For non-nil input, returning `nil` or another non-binary result produces
+`AshVault.Errors.LookupNormalizationFailed`. A nil input bypasses normalization.
 
 - The **normalized** value is encrypted *and* hashed, so it is what you read back. With
   `:downcase_trim`, `" Jake@Example.COM "` is stored and decrypted as `"jake@example.com"`.
@@ -61,9 +62,10 @@ tenant**; `nil` never conflicts.
 - PostgreSQL enforces it with a unique index; nothing else needed.
 - ETS/Mnesia cannot: add `pre_check_with: MyApp.Domain`. It costs a read per write and is not
   race-free.
-- Upsert by the encrypted field: `upsert? true, upsert_identity: :email_lookup_unique`. Never
-  put the plaintext field in `upsert_fields` (it is a calculation, silently ignored); use
-  `:encrypted_email` or omit `upsert_fields`.
+- To upsert by email, set `upsert? true, upsert_identity: :email_lookup_unique`.
+  Omit `upsert_fields` or include `[:encrypted_email, :email_lookup]` together. This
+  pairing also applies to conflicts on other identities. A call-site override selecting
+  only one of the two fails even when the argument is omitted.
 - Declare `unique?` only after a backfill of existing data, so the constraint does not fight
   half-populated rows.
 - Do not write `identity :unique_email, [:email]` yourself; it enforces nothing and is a

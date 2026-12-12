@@ -187,6 +187,34 @@ defmodule AshVault.Legacy.SiblingReadAuthorityTest do
     assert last.token == credential.token
   end
 
+  test "an alternating global result loads each tenant once in original order" do
+    alias AshVault.Test.CompositeLegacyCredential
+
+    expected = [{"1", "a"}, {"2", "b"}, {"3", "a"}, {"4", "b"}]
+
+    for {part, tenant} <- expected do
+      Ash.create!(
+        CompositeLegacyCredential,
+        %{group: "group", part: part, org_id: tenant, token: part},
+        actor: @actor,
+        tenant: tenant
+      )
+    end
+
+    records =
+      CompositeLegacyCredential
+      |> Ash.Query.set_context(%{test_pid: self()})
+      |> Ash.Query.for_read(:all_groups, %{}, actor: @actor)
+      |> Ash.Query.sort(part: :asc)
+      |> Ash.read!()
+
+    assert Enum.map(records, &{&1.token, &1.org_id}) == expected
+    assert_received {:group_read, nil}
+    assert_received {:group_read, "a"}
+    assert_received {:group_read, "b"}
+    refute_received {:group_read, _}
+  end
+
   test "composite primary keys match siblings in the original order" do
     alias AshVault.Test.CompositeLegacyCredential
 

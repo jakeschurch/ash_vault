@@ -76,6 +76,9 @@ jobs:
           # A tag push publishes. A manual run publishes only when dry_run is unticked.
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" != "false" ]; then
             echo "dry_run=true" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "::error::Publishing requires the matching version tag. Use dry_run for branches."
+            exit 1
           else
             echo "dry_run=false" >> "$GITHUB_OUTPUT"
           fi
@@ -88,17 +91,17 @@ jobs:
         run: |
           set -euo pipefail
           tag="ash_vault_rustler-v${{ steps.version.outputs.version }}"
-          count=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets | length' 2>/dev/null || echo 0)
-          echo "${tag}: ${count} assets"
-          if [ "$count" -ge 6 ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          elif [ "$count" -gt 0 ]; then
-            # A partial release is a failed earlier run. Rebuilding into it would mix
-            # artifacts from two builds; a human has to look.
-            echo "::error::${tag} has ${count} of 6 assets; fix or delete it by hand"
-            exit 1
-          else
+          # Only a successful listing can establish absence. Even an empty release
+          # may belong to a concurrent or interrupted upload.
+          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$tag\") | .assets | length")
+          if [ -z "$count" ]; then
             echo "exists=false" >> "$GITHUB_OUTPUT"
+          elif [ "$count" -ge 6 ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::${tag} has ${count} of 6 assets. Inspect the partial release before retrying."
+            exit 1
           fi
 
   test:

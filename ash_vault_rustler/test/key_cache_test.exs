@@ -181,6 +181,28 @@ defmodule AshVaultRustler.KeyCacheTest do
         assert {:ok, :destroyed, _} = backend.fetch(name, "erased", :tombstone)
       end
 
+      test "tombstones count in stats but leave all eight key slots available",
+           %{name: name, backend: backend, key: key} do
+        for i <- 1..10 do
+          assert :ok = put_current(backend, name, "erased#{i}", :tombstone, :destroyed, :infinity)
+        end
+
+        # Stay at capacity so tied ETS timestamps cannot affect which keys survive.
+        for i <- 1..8 do
+          assert :ok = put_current(backend, name, "live#{i}", :current, {:key, key}, 60_000)
+        end
+
+        assert %{entries: 18, bytes: 256} = backend.stats(name)
+
+        for i <- 1..8 do
+          assert {:ok, {:key, ^key}, _} = backend.fetch(name, "live#{i}", :current)
+        end
+
+        for i <- 1..10, do: assert(:ok = backend.evict_scope(name, "erased#{i}"))
+        assert :ok = put_current(backend, name, "extra", :current, {:key, key}, 60_000)
+        assert %{entries: 8, bytes: 256} = backend.stats(name)
+      end
+
       test "an unstarted cache misses and accepts writes silently", %{backend: backend, key: key} do
         absent = :"never_started_#{System.unique_integer([:positive])}"
 

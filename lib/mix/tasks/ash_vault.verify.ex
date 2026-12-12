@@ -5,11 +5,11 @@ defmodule Mix.Tasks.AshVault.Verify do
   Verify a backfill: decrypt a sample of rows and compare them to the plaintext column
   they were encrypted from.
 
-  Run this between *backfill* and *cut over*. Cutting over is the irreversible step of
-  the migration, so it should follow a clean verify — after it, the plaintext column is
-  no longer written and the only copy of the data is the ciphertext.
+  Run this after backfill while writers remain paused. After cutover, ordinary writes
+  can make the plaintext column stale. Check which value is current before repairing
+  any mismatch.
 
-  This task writes nothing and mints no key material beyond what decryption needs.
+  Verification needs no update action and never requests a current data key.
 
   ## Usage
 
@@ -23,7 +23,7 @@ defmodule Mix.Tasks.AshVault.Verify do
       --tenant TENANT      required when the key scope is `:tenant`
       --all-tenants MFA    zero-arity `Module.function/0` listing tenants
       --domain MODULE      Ash domain (inferred from `:ash_domains` when omitted)
-      --batch-size N       rows per read (default 500)
+      --batch-size N       positive number of rows per read (default 500)
       --sample N           rows to decrypt; `0` checks every row. Default: 10% of the
                            table or 1000 rows, whichever is smaller, always including the
                            first and the last row.

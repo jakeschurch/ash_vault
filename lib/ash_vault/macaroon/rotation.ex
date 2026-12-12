@@ -171,18 +171,20 @@ defmodule AshVault.Macaroon.Rotation do
 
   defp mint(%State{pending: %Entry{}} = state, _context), do: state
 
-  defp mint(state, context) do
-    if due?(state.current, context), do: issue(state, context), else: state
-  end
+  defp mint(%State{current: nil} = state, context), do: issue(state, context)
 
-  defp due?(nil, _context), do: true
-
-  defp due?(%Entry{id: id, rotate_at: rotate_at}, context) do
+  defp mint(%State{current: %Entry{id: id, rotate_at: rotate_at}} = state, context) do
     case credential(context, id) do
-      {:ok, row} -> not valid?(row, context) or DateTime.compare(context.now, rotate_at) != :lt
-      :missing -> true
-      # Unknown is not due: an outage must not mint a credential per minute.
-      {:error, _} -> false
+      {:ok, row} ->
+        if valid?(row, context) and DateTime.before?(context.now, rotate_at),
+          do: state,
+          else: issue(state, context)
+
+      :missing ->
+        issue(state, context)
+
+      {:error, reason} ->
+        fail(state, context, :read, reason)
     end
   end
 
@@ -365,10 +367,9 @@ defmodule AshVault.Macaroon.Rotation do
         do: name
   end
 
-  # A predecessor still listed at promotion is two rotations old: it has expired or
-  # will within the overlap, and nothing can be handed it again.
   defp promote(state, pending, context) do
-    if state.previous, do: revoke(context, state.previous.id)
+    # Early rotations can overlap. A still-active older predecessor expires naturally.
+    state = retire(state, context)
 
     previous =
       case state.current do

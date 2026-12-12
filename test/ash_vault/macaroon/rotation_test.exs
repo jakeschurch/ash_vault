@@ -130,6 +130,20 @@ defmodule AshVault.Macaroon.RotationTest do
       assert verifies?(token("nix-csi/pr"))
     end
 
+    test "a second early promotion lets an active predecessor expire naturally" do
+      now = DateTime.utc_now()
+      old = reconcile(now)["current"]["id"]
+      rotated = DateTime.add(now, 20 * @day)
+      current = reconcile(rotated)["current"]["id"]
+      touch(old, DateTime.add(rotated, 3601))
+      current |> row() |> Ash.Changeset.for_update(:revoke, %{}) |> Ash.update!()
+
+      state = reconcile(DateTime.add(rotated, 3660))
+      assert state["current"]["id"] != current
+      assert is_nil(row(old).revoked_at)
+      refute old in World.get(:revoked)
+    end
+
     test "a predecessor that expired on its own is dropped" do
       now = DateTime.utc_now()
       old = reconcile(now)["current"]["id"]
@@ -325,6 +339,25 @@ defmodule AshVault.Macaroon.RotationTest do
   end
 
   describe "telemetry and secrecy" do
+    test "a failed current read marks the schedule unhealthy without minting" do
+      now = DateTime.utc_now()
+      first = reconcile(now)
+
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [
+          [:ash_vault, :macaroon, :rotation, :status]
+        ])
+
+      World.fail([:read])
+      state = reconcile(DateTime.add(now, 21 * @day))
+      assert state["current"] == first["current"]
+      assert state["failure"]["reason"] == "Read"
+      assert_received {_, ^ref, %{healthy: 0}, %{rotation: @ref}}
+      World.fail([])
+      assert length(rows()) == 1
+      assert reconcile(DateTime.add(now, 21 * @day))["failure"] == nil
+    end
+
     test "status measurements per credential" do
       ref =
         :telemetry_test.attach_event_handlers(self(), [
