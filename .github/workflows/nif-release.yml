@@ -64,12 +64,9 @@ jobs:
           echo "building v${version} for ${{ matrix.target }}"
 
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !matrix.musl }}
         with:
           targets: ${{ matrix.target }}
-
-      - name: Install musl tooling
-        if: matrix.musl
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Build the NIF
         shell: bash
@@ -79,13 +76,18 @@ jobs:
           RUSTLER_NIF_VERSION: ${{ matrix.nif }}
           CARGO_TERM_COLOR: always
           CARGO_INCREMENTAL: "0"
-          # musl links the CRT statically by default, and a statically-linked CRT
-          # suppresses the cdylib entirely — the build succeeds and simply produces
-          # no .so, which then fails in packaging rather than here. A NIF is loaded
-          # by the BEAM at runtime, so it has to be a shared object.
-          # Without musl-gcc the host linker can leave a dependency on glibc's loader.
-          RUSTFLAGS: ${{ matrix.musl && '-C target-feature=-crt-static -C linker=musl-gcc' || '' }}
-        run: cargo build --release --target ${{ matrix.target }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.musl }}" = true ]; then
+            # Link with Alpine's own libc and libgcc. A host linker on Ubuntu
+            # can emit a musl-named .so that still requires the glibc loader.
+            docker run --rm -v "$PWD:/crate" -w /crate -e TARGET -e RUSTLER_NIF_VERSION \
+              -e CARGO_INCREMENTAL -e RUSTFLAGS="-C target-feature=-crt-static" \
+              rust:alpine sh -ec 'apk add --no-cache musl-dev && cargo build --locked --release --target "$TARGET"'
+          else
+            cargo build --locked --release --target "$TARGET"
+          fi
 
       - name: Package it the way rustler_precompiled expects
         id: package
