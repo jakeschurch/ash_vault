@@ -27,7 +27,7 @@ defmodule AshVault.LegacyExpandPostgresTest do
 
     updated = atomic!(account, :replace_token, %{token: "tok-2"}, org)
 
-    assert raw(account).token == AshVault.Test.LegacyBinary.stored("tok-2")
+    assert {:ok, "tok-2"} = AshVault.Test.LegacyBinary.cast_stored(raw(account).token, [])
     assert decrypt(updated, org) == "tok-2"
   end
 
@@ -74,6 +74,59 @@ defmodule AshVault.LegacyExpandPostgresTest do
       |> Ash.read()
 
     assert read.token == "second"
+  end
+
+  test "backfill keeps randomized legacy bytes and fills the missing copy", %{org: org} do
+    account = legacy_only!(org, "original")
+    before = raw(account).token
+
+    assert {:ok, %{done: 1}} = backfill(org)
+    assert raw(account).token == before
+    assert decrypt(account, org) == "original"
+    assert {:ok, %{done: 0}} = backfill(org)
+  end
+
+  test "a legacy-only edit during encryption stops the entire batch", %{org: org} do
+    a = legacy_only!(org, "first")
+    b = legacy_only!(org, "second")
+    ref = make_ref()
+    on_exit(fn -> :telemetry.detach(ref) end)
+
+    :ok =
+      :telemetry.attach(
+        ref,
+        [:ash_vault, :encrypt, :stop],
+        fn _, _, _, _ ->
+          :telemetry.detach(ref)
+
+          Repo.query!("UPDATE legacy_accounts SET token=$1 WHERE id=$2", [
+            AshVault.Test.LegacyBinary.stored("edited"),
+            Ecto.UUID.dump!(b.id)
+          ])
+        end,
+        nil
+      )
+
+    assert {:error, error, %{done: 0, resume_from: nil}} = backfill(org)
+    assert Exception.message(error) =~ "changed during backfill"
+    assert is_nil(raw(a).encrypted_vault_token)
+    assert is_nil(raw(b).encrypted_vault_token)
+    assert {:ok, %{done: 2}} = backfill(org)
+    assert decrypt(b, org) == "edited"
+  end
+
+  defp legacy_only!(org, token) do
+    account = create!(org, token)
+
+    Repo.query!("UPDATE legacy_accounts SET encrypted_vault_token=NULL WHERE id=$1", [
+      Ecto.UUID.dump!(account.id)
+    ])
+
+    account
+  end
+
+  defp backfill(org) do
+    AshVault.Backfill.run(PgLegacyAccount, :vault_token, tenant: org, action: :vault_backfill)
   end
 
   defp create!(org, token) do

@@ -379,7 +379,47 @@ defmodule AshVault.Backfill do
 
   defp write_batch(plan, records, attributes) do
     records = Enum.filter(records, &Map.has_key?(attributes, Map.fetch!(&1, plan.primary_key)))
-    source = plan.source || plan.encrypted_field
+
+    if plan.source != nil and
+         AshVault.Info.encrypted_field(plan.resource, plan.field).legacy_of == plan.source and
+         Ash.DataLayer.data_layer_can?(plan.resource, :transact) and
+         Ash.DataLayer.data_layer_can?(plan.resource, {:lock, :for_update}) do
+      with {:ok, :ok} <-
+             Ash.transact(plan.resource, fn -> write_locked(plan, records, attributes) end,
+               tenant: plan.tenant
+             ) do
+        :ok
+      end
+    else
+      bulk_write(plan, records, attributes, plan.source || plan.encrypted_field)
+    end
+  rescue
+    error -> {:error, error}
+  end
+
+  # A legacy type can dump the same value to different bytes on each write.
+  # Lock only after encryption so provider calls never hold the row locks.
+  defp write_locked(plan, records, attributes) do
+    query =
+      plan
+      |> pending_query()
+      |> Ash.Query.do_filter([{plan.primary_key, [in: Map.keys(attributes)]}])
+      |> Ash.Query.sort([{plan.primary_key, :asc}])
+      |> Ash.Query.select([plan.primary_key, plan.source])
+      |> Ash.Query.lock(:for_update)
+
+    snapshot = &Map.take(&1, [plan.primary_key, plan.source])
+
+    with {:ok, locked} <- Ash.read(query, read_opts(plan)) do
+      if Enum.map(locked, snapshot) === Enum.map(records, snapshot) do
+        bulk_write(plan, records, attributes, nil)
+      else
+        stale_batch()
+      end
+    end
+  end
+
+  defp bulk_write(plan, records, attributes, source) do
     target = if plan.lookup?, do: plan.lookup_field, else: plan.encrypted_field
 
     result =
@@ -404,11 +444,9 @@ defmodule AshVault.Backfill do
           transform_changeset: fn changeset ->
             pk = Map.fetch!(changeset.data, plan.primary_key)
 
-            value = Map.fetch!(changeset.data, source)
-            original = if is_nil(value), do: [is_nil: true], else: [eq: value]
-
             changeset
-            |> Ash.Changeset.filter([{target, [is_nil: true]}, {source, original}])
+            |> Ash.Changeset.filter([{target, [is_nil: true]}])
+            |> guard_source(source)
             |> Ash.Changeset.force_change_attributes(Map.fetch!(attributes, pk))
           end
         ] ++ read_opts(plan)
@@ -421,10 +459,7 @@ defmodule AshVault.Backfill do
 
       # Ash's streamed bulk update silently omits stale records from a successful batch.
       %Ash.BulkResult{status: :success} ->
-        {:error,
-         ArgumentError.exception(
-           "A row changed during backfill. Pause writers and rerun the batch."
-         )}
+        stale_batch()
 
       %Ash.BulkResult{errors: [error | _]} ->
         {:error, error}
@@ -432,8 +467,19 @@ defmodule AshVault.Backfill do
       %Ash.BulkResult{} = other ->
         {:error, Ash.Error.to_error_class(other.errors || [])}
     end
-  rescue
-    error -> {:error, error}
+  end
+
+  defp guard_source(changeset, nil), do: changeset
+
+  defp guard_source(changeset, source) do
+    value = Map.fetch!(changeset.data, source)
+    original = if is_nil(value), do: [is_nil: true], else: [eq: value]
+    Ash.Changeset.filter(changeset, [{source, original}])
+  end
+
+  defp stale_batch do
+    {:error,
+     ArgumentError.exception("A row changed during backfill. Pause writers and rerun the batch.")}
   end
 
   # The stored ciphertext is written from the ALREADY-normalized value

@@ -139,7 +139,7 @@ AshPostgres 2.15.2 or later within 2.x to include the tenant-isolation security 
 ```elixir
 def deps do
   [
-    {:ash_vault, "~> 0.3.1"}
+    {:ash_vault, "~> 0.3.2"}
   ]
 end
 ```

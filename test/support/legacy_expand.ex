@@ -1,6 +1,6 @@
 defmodule AshVault.Test.LegacyBinary do
   @moduledoc """
-  Stands in for an application's pre-AshVault encrypted type: stores `"L1:" <> base64`.
+  Models a legacy type that produces different bytes every time it stores a value.
   """
   use Ash.Type
 
@@ -14,16 +14,16 @@ defmodule AshVault.Test.LegacyBinary do
 
   @impl true
   def cast_stored(nil, _), do: {:ok, nil}
-  def cast_stored("L1:" <> encoded, _), do: Base.decode64(encoded)
+  def cast_stored(<<"L1:", _nonce::binary-12, encoded::binary>>, _), do: Base.decode64(encoded)
   def cast_stored(_, _), do: :error
 
   @impl true
   def dump_to_native(nil, _), do: {:ok, nil}
-  def dump_to_native(value, _) when is_binary(value), do: {:ok, "L1:" <> Base.encode64(value)}
+  def dump_to_native(value, _) when is_binary(value), do: {:ok, stored(value)}
   def dump_to_native(_, _), do: :error
 
   @doc "What the legacy column holds for `value`."
-  def stored(value), do: "L1:" <> Base.encode64(value)
+  def stored(value), do: "L1:" <> :crypto.strong_rand_bytes(12) <> Base.encode64(value)
 end
 
 defmodule AshVault.Test.LegacyJsonMap do
@@ -284,6 +284,11 @@ defmodule AshVault.Test.PgLegacyAccount do
 
     update :rename do
       accept([:name])
+    end
+
+    update :vault_backfill do
+      accept([])
+      require_atomic?(false)
     end
 
     update :replace_token do
