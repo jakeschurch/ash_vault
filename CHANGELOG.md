@@ -5,6 +5,26 @@ All notable changes to AshVault are recorded here. The format follows
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-12
+
+### Fixed
+
+- Backfills check for concurrent edits before writing. Verification reports failed
+  reads and leaves rows untouched. Pause readers and writers during a rename-based
+  plaintext migration.
+- Required encrypted fields reject explicit `nil`. Searchable upserts keep ciphertext
+  and lookup tokens together. If you override the fields, include both columns.
+- Clearing a field with `encrypt_nil?: false` also clears its declared `backfill_from`
+  column so a later backfill cannot restore the old value. Make that column nullable
+  before deploying.
+- Macaroon rotation respects active predecessors. OpenBao rotation no longer replays a
+  request after an uncertain response. Check the current key version before retrying.
+- The Rustler cache initializes wrapped providers and bounds memory use under churn.
+  Precompiled Linux musl libraries now load on Alpine. All six packaged libraries
+  run cipher and cache tests on their target platforms before release.
+- The optional OpenBao retirement plugin now requires Go 1.27.5 and updates
+  `go-jose` and `x/net`. Rebuild the plugin to pick up these fixes.
+
 ## 0.3.0 - 2026-11-21
 
 ### Added
