@@ -22,6 +22,8 @@ All notable changes to AshVault are recorded here. The format follows
 - The Rustler cache initializes wrapped providers and bounds memory use under churn.
   Precompiled Linux musl libraries now load on Alpine. All six packaged libraries
   run cipher and cache tests on their target platforms before release.
+- The optional OpenBao retirement plugin now requires Go 1.27.5 and updates
+  `go-jose` and `x/net`. Rebuild the plugin to pick up these fixes.
 
 ## 0.3.0 - 2026-11-21
 

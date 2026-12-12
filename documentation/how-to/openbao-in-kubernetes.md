@@ -138,8 +138,8 @@ AshVault mount; inventory existing key profiles before upgrading one.
 
 ### Build and install
 
-Build from a reviewed repository checkout with Go 1.27.3 or newer. The root Nix shell
-includes Go and OpenBao; the plugin adds no runtime dependency to an Elixir release.
+Build from a reviewed repository checkout with Go 1.27.5 or newer. The root Nix shell
+includes Go and OpenBao. The plugin adds no runtime dependency to an Elixir release.
 
 ```sh
 cd openbao_plugin
