@@ -70,6 +70,11 @@ AshVault writes and backfills the copy.
 
 ## Backfill and verify
 
+Before backfilling, stop every process that writes only the legacy column
+and wait for its in-flight writes to finish. Otherwise a writer can wait for
+the row lock, update the legacy column after commit and leave the AshVault
+copy stale. Backfill skips rows that already have a copy.
+
 The copy is an ordinary encrypted field named `stored_as`, backfilled from the legacy
 attribute:
 
@@ -81,8 +86,8 @@ mix ash_vault.verify   MyApp.Account vault_api_key --tenant acme
 On PostgreSQL, backfill encrypts the batch before locking its rows. It then
 reads the legacy values again under lock and compares them with the original
 values. This lets you backfill types such as Cloak that generate different
-ciphertext each time. If a value changed or another writer filled a copy,
-pause writers and rerun the batch.
+ciphertext each time. If the locked read detects a changed value or a newly
+filled copy, the batch stops. Pause writers and rerun the batch.
 
 ## Rollback
 

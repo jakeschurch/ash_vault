@@ -11,7 +11,7 @@ All notable changes to AshVault are recorded here. The format follows
 
 - Backfills on PostgreSQL now support `legacy:` types that generate fresh ciphertext
   on every write, including Cloak. AshVault locks the batch after encryption and
-  checks the decoded values again. A concurrent edit still stops the batch.
+  stops if the decoded values have changed. Drain legacy-only writers first.
 
 ## 0.3.1 - 2026-12-12
 
