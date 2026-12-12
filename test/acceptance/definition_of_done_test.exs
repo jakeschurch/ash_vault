@@ -440,17 +440,7 @@ defmodule AshVault.Acceptance.DefinitionOfDoneTest do
            ]
   end
 
-  # ── 17 (continued). The operator-facing entry point for the same item. ─────────────
-  #
-  # This is a regression guard for a real defect found while writing this file: the task
-  # used to crash before doing anything, on every invocation that passed neither
-  # `--verify` nor `--dry-run`:
-  #
-  #     unless opts[:verify] or opts[:dry_run] do   # lib/mix/tasks/ash_vault.backfill.ex:101
-  #
-  # `OptionParser` leaves absent boolean switches as `nil`, and Elixir's `or` raises
-  # `BadBooleanError` on a non-boolean left operand. It is now `if !… and !…` and passes.
-  # Keep this test: it exercises the task entry point, not just `AshVault.Backfill`.
+  # Exercise the CLI defaults. OptionParser returns nil for omitted boolean flags.
   test "17b. the mix ash_vault.backfill task runs" do
     org = Ecto.UUID.generate()
 

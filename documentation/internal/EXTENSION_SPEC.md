@@ -1,10 +1,12 @@
 # AshVault Ash extension — authoritative spec (v1)
 
-Every API fact below was verified against the vendored source at `deps/` —
-ash 3.33.9, spark 2.7.3, ash_cloak 0.4.0. Citations are `file:line` inside `deps/`.
+These design notes refer to Ash 3.33.9, Spark 2.7.3 and ash_cloak 0.4.0.
+File and line references are relative to `deps/` for those versions. Check
+`mix.exs` for the dependencies supported by the current release.
 
-The crypto core (docs/CORE_SPEC.md) is a separate work item and is assumed to exist:
-`AshVault.Vault` behaviour with `encrypt!/2`, `decrypt!/2` taking `%AshVault.Context{}`.
+The extension calls `encrypt!/2` and `decrypt!/2` on the vault with an
+`%AshVault.Context{}`. See the [crypto core specification](CORE_SPEC.md)
+for the wire format and vault contract.
 
 ---
 

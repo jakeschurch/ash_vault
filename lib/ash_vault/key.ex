@@ -1,43 +1,34 @@
 defmodule AshVault.Key do
   @moduledoc """
-  An opaque handle to key material that may live outside the BEAM heap.
-
-  This is the type a key provider hands to a cipher. It is deliberately a *union*:
+  The key a provider passes to a cipher. It can be raw bytes or an opaque handle.
 
       @type t :: binary() | %AshVault.Key{ref: term(), owner: module()}
 
-  A raw 32-byte binary is a perfectly valid `AshVault.Key.t()` and always will be. Every
-  provider AshVault ships returns binaries, `AshVault.Ciphers.AES.GCM` takes binaries,
-  and nothing about the struct form is required of anyone. The union exists so that a
-  provider *may* return a handle whose key material never becomes an Elixir term at all.
+  `AshVault.Ciphers.AES.GCM` takes a 32-byte binary. For keys that stay in
+  OpenBao, pair `AshVault.KeyProviders.OpenBaoTransit` with
+  `AshVault.Ciphers.OpenBaoTransit`. They pass a handle between them.
 
   ## Why a handle
 
-  `AshVault.KeyProviders.Cached` bounds how long a key is resident, but `get_key/2`
-  still returns a binary, so a copy lands on an Elixir process heap for every encrypt
-  and decrypt. The BEAM cannot zero that copy — the garbage collector owns its lifetime,
-  and a refcounted binary can be referenced from heaps you never see.
+  A cache can evict its copy of a binary key. It can't zero copies that callers
+  still hold. The BEAM manages their lifetime.
 
-  A handle closes that: the `:ref` is a `rustler::ResourceArc` (or any other NIF
-  resource), the bytes live in native memory that can be `mlock`ed and zeroed on `Drop`,
-  and the AEAD runs against the resource. The key is never an Elixir term, so there is
-  nothing for the garbage collector to be late about.
+  A handle lets the cipher use a key without copying its bytes into an Elixir
+  process. For example, a NIF can keep the bytes in native memory and zero them
+  when the resource is released. OpenBao can perform the operation on the server.
 
   ## The contract
 
-    * A provider MAY return `%AshVault.Key{}` from `get_key/2` or as the `:key` of
-      `current_key/1`'s `key_info`.
-    * A cipher MUST accept either. A cipher that cannot use an opaque key returns
-      `{:error, :opaque_key_unsupported}`, and `AshVault.Vault.Runtime` raises
-      `AshVault.Errors.OpaqueKeyUnsupported` naming the cipher — never a silent fallback
-      to some other key, which would defeat the entire point.
-    * `:owner` names the module that produced the handle, so that error can say who to
-      talk to.
+  A provider can return `%AshVault.Key{}` from `get_key/2` or in the `:key` field
+  of the result from `current_key/1`. The `:owner` field identifies the provider.
+
+  If a cipher can't use the handle, it must return `{:error, :opaque_key_unsupported}`.
+  Never fall back to another key. `AshVault.Vault.Runtime` raises
+  `AshVault.Errors.OpaqueKeyUnsupported` and names the cipher.
 
   ## Inspect is redacted
 
-  The struct derives a redacted `Inspect`. A handle carries no bytes to leak, but a
-  `#Reference<>` in a log line is still an invitation to correlate.
+  `inspect/1` shows only the owner so logs can't link operations by their handle.
   """
 
   @derive {Inspect, only: [:owner]}
@@ -49,13 +40,9 @@ defmodule AshVault.Key do
   @type t :: binary() | opaque()
 
   @typedoc """
-  The handle form.
-
-  `:ref` is usually a NIF resource `reference()` — that is the case the struct was
-  introduced for. It is typed as `term()` because a handle need not point at memory this
-  node owns: `AshVault.KeyProviders.OpenBaoTransit` returns
-  `{transit_key_name, version}`, naming key material that lives in OpenBao and is never
-  fetched at all. Whatever it is, only `:owner` may interpret it.
+  Only the owner defines how to interpret `:ref`. It can be a NIF resource or,
+  for `AshVault.KeyProviders.OpenBaoTransit` data keys, a
+  `{transit_key_name, version}` pair.
   """
   @type opaque :: %__MODULE__{ref: term(), owner: module()}
 

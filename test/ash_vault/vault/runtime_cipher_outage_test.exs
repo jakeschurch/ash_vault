@@ -1,13 +1,8 @@
 defmodule AshVault.Vault.RuntimeCipherOutageTest do
   @moduledoc """
-  A cipher may fail for reasons that have nothing to do with the stored bytes.
-
-  `AshVault.Ciphers.OpenBaoTransit` does its AEAD inside OpenBao, so a `403`, a deleted
-  transit key or a refused connection all surface as cipher errors. The runtime's
-  catch-all used to report every one of them as
-  `AshVault.Errors.CiphertextIntegrityFailed` — telling an operator their data was
-  tampered with, over an outage. A `AshVault.Errors.ProviderUnavailable` from a cipher is
-  now re-raised unchanged.
+  A remote cipher can fail before it checks the ciphertext. Verify that
+  the runtime preserves `AshVault.Errors.ProviderUnavailable` so callers
+  can distinguish an outage from a failed integrity check.
   """
 
   use ExUnit.Case, async: false

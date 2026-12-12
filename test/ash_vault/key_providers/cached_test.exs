@@ -117,9 +117,7 @@ defmodule AshVault.KeyProviders.CachedTest do
 
       assert {:miss, _} = ETS.fetch(cache, scope, :current)
 
-      # The regression: `cache_key_info/4` used to re-read the generation before seeding
-      # the version slot, and a re-read generation is never stale, so this `put` always
-      # landed — after both evictions.
+      # Rereading the generation after eviction would let the stale read refill this slot.
       assert {:miss, _} = ETS.fetch(cache, scope, 1)
 
       assert {:error, :destroyed} = Cached.get_key(scope, 1, opts)

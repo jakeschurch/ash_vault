@@ -2,12 +2,8 @@ defmodule AshVault.KeyProviders.Local do
   @moduledoc """
   A filesystem-backed `AshVault.KeyProvider` for single-node deployments.
 
-  `Local` exists because AshVault's central property — *restoring a PostgreSQL backup must
-  not resurrect destroyed keys* — only requires the key store to be **a different system
-  from the database**. A directory on another volume, excluded from the database backup
-  job, is a legitimate answer for a single-node app. `AshVault.KeyProviders.Memory`
-  cannot serve that role (it forgets everything on restart) and OpenBao is overkill for
-  one node.
+  Put the key directory on a separate volume and exclude it from database
+  backups. Restoring PostgreSQL must never restore erased keys.
 
   ## Layout
 
@@ -51,25 +47,18 @@ defmodule AshVault.KeyProviders.Local do
   >
   > or, from code, `AshVault.KeyProviders.Local.init_root!/1`.
 
-  This is a deliberate, breaking operational requirement, and it exists because the
-  moduledoc tells you to put the key root on its own volume. If that volume fails to
-  mount — a reordered systemd unit, a degraded array, an NFS server that is not up
-  yet — a provider that ran `File.mkdir_p!/1` would create the root on the *underlying*
-  filesystem, find no tombstones at all, report itself healthy, and mint a fresh
-  version 1 for every tenant you have ever crypto-erased. No attacker is needed; a
-  boot-order bug is enough.
-
-  The sentinel lives on the mounted volume, so its absence is exactly the signal that
-  distinguishes "the key store is not there" from "the key store is empty". It is never
-  created automatically — a fresh install has an empty root too, and auto-creating the
-  sentinel would make the two indistinguishable again.
+  If the key volume fails to mount, creating a directory on the underlying
+  filesystem would give the provider an empty store. Without the tombstones
+  it could issue fresh keys for erased tenants. The sentinel lives on the
+  mounted volume, so a missing volume stops startup. Never create the
+  sentinel automatically at boot.
 
   Every operation checks that the root and sentinel still identify the store opened
   at startup. A missing, unreadable or replaced store returns `ProviderUnavailable`,
   including when a mounted volume disappears while the provider is running.
 
-  All operations are serialised through a `GenServer`, reads included. Simplicity beats
-  throughput here; `AshVault.KeyProviders.OpenBao` is the answer for load.
+  A single `GenServer` serialises all operations, including reads.
+  Consider `AshVault.KeyProviders.OpenBao` for higher throughput.
 
   ## Operating this provider
 

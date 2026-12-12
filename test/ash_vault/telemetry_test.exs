@@ -5,16 +5,9 @@ end
 
 defmodule AshVault.TelemetryTest do
   @moduledoc """
-  AshVault's answer to ash_cloak's `on_decrypt` hook.
-
-  The point of these events is a compliance audit log, so the test is in two halves:
-  the metadata must carry *enough* (who, what resource, what field, when, what outcome),
-  and it must carry *nothing else* — no plaintext, no ciphertext, no key material, and no
-  actor beyond an identifier.
-
-  The "nothing else" half deep-walks the entire metadata term rather than checking named
-  keys, because the failure mode being guarded against is a secret arriving nested inside
-  a struct somebody added to the metadata later.
+  Verify that audit events identify the actor, resource, field, time and
+  outcome. Check nested metadata too. An embedded struct could expose
+  plaintext, ciphertext, key material or personal details about the actor.
   """
 
   # Not async: the vault talks to the default-named Memory provider.
@@ -71,9 +64,7 @@ defmodule AshVault.TelemetryTest do
     end
   end
 
-  # `drain/1` empties the mailbox, so it may only be called once per assertion pass.
-  # Everything drained is accumulated here instead, and the accumulator is what the
-  # assertions filter.
+  # Keep drained events available for later assertions in the same test.
   defp captured do
     events = Process.get(:captured, []) ++ drain()
     Process.put(:captured, events)

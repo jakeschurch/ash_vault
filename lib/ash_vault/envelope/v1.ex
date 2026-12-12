@@ -2,8 +2,7 @@ defmodule AshVault.Envelope.V1 do
   @moduledoc """
   Version 1 of the AshVault envelope wire format.
 
-  This layout is frozen. Stored ciphertext must remain decodable forever, so the bytes
-  below are a compatibility guarantee, not an implementation detail:
+  This layout is frozen so future versions can still read stored ciphertext.
 
       <<"AV",                              # 2-byte magic
         1          :: 8,                   # envelope version
@@ -16,10 +15,9 @@ defmodule AshVault.Envelope.V1 do
         tag        :: binary-size(tag_len),
         ciphertext :: binary>>
 
-  The ciphertext is the remainder of the binary, so truncation *within* the ciphertext
-  cannot be detected structurally — the AEAD tag catches it at decryption time instead.
-  Truncation anywhere in the header is detected and reported as
-  `AshVault.Errors.InvalidCiphertext`.
+  A truncated header returns `AshVault.Errors.InvalidCiphertext`. The ciphertext
+  takes up the rest of the binary, so only the AEAD check on decryption can
+  detect truncation within it.
   """
 
   @behaviour AshVault.Envelope
@@ -39,15 +37,11 @@ defmodule AshVault.Envelope.V1 do
   @doc """
   Encode an envelope map to its wire representation.
 
-  The `:cipher` key may be given as an atom or a binary; it is always stored as a binary.
+  Pass `:cipher` as an atom or a binary. The envelope stores it as a binary.
 
-  Every field that does not fit the wire format raises `ArgumentError` naming the field
-  and the limit. The header encodes the cipher id, nonce and tag lengths in one byte
-  each and the key version in 32 bits, so the ceilings are 255 bytes and 4294967295
-  respectively. These used to be guard clauses, which meant an over-long nonce, an
-  over-long tag or a key version past 2^32-1 raised an opaque `FunctionClauseError`
-  while an over-long cipher id got a clean message — the same class of mistake
-  reported two different ways.
+  The cipher ID, nonce and tag can each occupy up to 255 bytes. The key version
+  must fit in an unsigned 32-bit integer (0 through 4,294,967,295). Values
+  outside these limits raise `ArgumentError` with the field name and limit.
   """
   @impl AshVault.Envelope
   @spec encode(map()) :: binary()
@@ -110,8 +104,8 @@ defmodule AshVault.Envelope.V1 do
   @doc """
   Parse a v1 envelope.
 
-  Total: never raises, and returns `{:error, %AshVault.Errors.InvalidCiphertext{}}` for
-  any binary that is not a structurally valid v1 envelope.
+  Returns `{:error, %AshVault.Errors.InvalidCiphertext{}}` for malformed
+  input without raising.
   """
   @impl AshVault.Envelope
   @spec decode(binary()) :: {:ok, AshVault.Envelope.decoded()} | {:error, Exception.t()}

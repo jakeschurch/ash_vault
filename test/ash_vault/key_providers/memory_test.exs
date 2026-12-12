@@ -51,9 +51,7 @@ defmodule AshVault.KeyProviders.MemoryTest do
       refute key == new_key
     end
 
-    # Finding 13. Without format_status/1 any crash in this GenServer emits a SASL
-    # report carrying every scope's raw key bytes into the logs and into any APM
-    # handler attached to them.
+    # SASL crash reports would include every key if format_status/1 exposed the full state.
     test "key material never appears in a process status report", %{provider: {Memory, name}} do
       assert {:ok, %{key: key}} = Memory.current_key(name, "sensitive")
       assert {:ok, 2} = Memory.rotate(name, "sensitive")
@@ -67,7 +65,6 @@ defmodule AshVault.KeyProviders.MemoryTest do
       refute rendered =~ Base.encode16(key)
       assert rendered =~ ":redacted"
 
-      # The rest of the state is still there to debug with.
       assert rendered =~ "destroyed"
       assert rendered =~ "key_bytes"
     end

@@ -1,13 +1,14 @@
 defmodule AshVault.KeyProviders.Cached do
   @moduledoc """
-  An `AshVault.KeyProvider` that wraps another provider with a bounded, TTL'd key cache.
+  Wrap a key provider with a bounded cache for data keys.
 
-  Caching keys is a deliberate weakening of crypto-erasure, which is why it is off by
-  default. Read this whole moduledoc before turning it on.
+  Caching is off by default. If you destroy a key outside the cluster, the
+  cache can keep serving it until the entry expires. Choose a TTL that fits
+  your erasure requirements.
 
   ## Using it
 
-  Almost always through the vault's `:cache` option, which desugars to this module:
+  Enable caching on the vault with `:cache`.
 
       use AshVault.Vault, key_provider: MyApp.Keys, cache: true
 
@@ -16,8 +17,7 @@ defmodule AshVault.KeyProviders.Cached do
         cache: [ttl: :timer.seconds(30), max_entries: 4_096,
                 backend: AshVaultRustler.KeyCache]
 
-  The wrapper is also public and supported, for when a provider needs to be shared
-  between vaults or named explicitly:
+  To share a cache across vaults, name the wrapper explicitly.
 
       defmodule MyApp.CachedKeys do
         use AshVault.KeyProviders.Cached,
@@ -27,99 +27,64 @@ defmodule AshVault.KeyProviders.Cached do
 
       use AshVault.Vault, key_provider: MyApp.CachedKeys
 
-  Either way the generated module is an ordinary `AshVault.KeyProvider` and must be
-  started, because it owns the cache:
+  Start the generated provider in your supervision tree. It owns the cache.
 
       children = [MyApp.Vault.CachedKeyProvider]   # or MyApp.CachedKeys
 
-  If it is *not* started, every read goes straight to the wrapped provider. Slower, and
-  correct. A cache is allowed to fail to cache; it is never allowed to fail to serve.
+  If the cache isn't running, reads go straight to the wrapped provider.
 
-  ## What this buys, exactly
+  ## What the cache stores
 
-  It removes the *long-lived* copy of a key from wherever the provider keeps it, and it
-  removes one network round trip per operation. With `AshVaultRustler.KeyCache` as the
-  backend, the authoritative copy lives outside the BEAM heap and eviction zeroes it.
+  A cache hit skips the provider request. The default `AshVault.KeyCaches.ETS`
+  backend drops its reference on eviction. The BEAM decides when to collect
+  the bytes. `AshVaultRustler.KeyCache` stores the cached copy in native
+  memory and zeroes that copy on eviction.
 
-  > #### What it does not buy {: .warning}
+  > #### Copies on the BEAM heap {: .warning}
   >
-  > `get_key/2` still returns a binary to the BEAM, so a transient copy of the key
-  > exists on an Elixir process heap for every single encrypt and decrypt. This level
-  > **bounds the window**; it does not eliminate the copy. Eliminating it needs the
-  > opaque-handle path (`AshVault.Key` plus a cipher that can use one), which is a
-  > separate, opt-in mechanism.
-  >
-  > The pure-Elixir backend (`AshVault.KeyCaches.ETS`, the default) additionally cannot
-  > zero anything at all — an eviction drops a reference and the garbage collector
-  > decides the rest. Its guarantee is the observable one: after `evict_scope/1`
-  > returns, nothing can read that scope from the cache again.
+  > Both backends still return a binary from `get_key/2`. Eviction can't
+  > clear copies already held by callers. To keep key bytes off the BEAM
+  > heap, choose a provider and cipher that support opaque `AshVault.Key`
+  > handles. The wrapper passes those handles through uncached.
 
-  ## The TTL is your erasure SLA — but only for destroys routed through here
+  ## How long an erased key can stay cached
 
-  This is the sentence to take away.
+  `destroy/1` waits for **every connected node** to acknowledge eviction and
+  fails if any node doesn't respond. This applies to `AshVault.destroy_keys!/2`,
+  the generic action and `mix ash_vault.destroy_keys` when they call this
+  provider in the running cluster.
 
-  `destroy/1` evicts the scope **synchronously on every connected node before it
-  returns**, and fails if any node does not acknowledge. So an erasure performed through
-  this provider — `AshVault.destroy_keys!/2`, the generic action, `mix
-  ash_vault.destroy_keys` running in *this* BEAM — is immediate, not eventual.
+  A Mix task on a disconnected node, a manual deletion in OpenBao or another
+  service revoking the key won't notify this cache. In those cases, a cached
+  key can still decrypt data until the entry expires.
 
-  An erasure performed **out of band** is not. A `mix ash_vault.destroy_keys` in a
-  separate node that is not clustered with the running app, an operator deleting a
-  transit key in OpenBao by hand, another service revoking it — none of those call
-  `evict_scope/1`, and this cache will keep serving the erased scope's key until the
-  entry expires. For those, the TTL is the maximum time a destroyed tenant stays
-  decryptable, with nothing underneath it. That number is what you can promise in a DPA.
+  The default TTL is **30 seconds** for current and historical keys.
+  Older key versions are immutable, but they can still be destroyed.
+  Use `max(ttl, historical_ttl)` when planning for the longest delay.
 
-  The default TTL is therefore **30 seconds**, for both the current key and historical
-  versions. It is short enough to write down without qualification and long enough to
-  collapse the per-operation round trip on any realistic request rate.
+  ## Tombstones
 
-  Historical key *versions* are immutable in content, which tempts a long TTL — the
-  spec that asked for this package suggests exactly that. They are not immutable in
-  *existence*: a destroyed scope's v1 key must stop being served. The erasure SLA is
-  `max(ttl, historical_ttl)`, so raising `:historical_ttl` raises the SLA. The default
-  keeps them equal on purpose.
+    * Cache `{:error, :destroyed}` without expiry. A destroyed scope stays
+      destroyed, even if the provider later becomes unavailable.
+    * Never cache the absence of a tombstone or a `{:error, :not_found}`
+      response. The next request may find a new tombstone or key version.
+    * Never cache other errors, including provider outages.
 
-  ## The tombstone asymmetry
-
-  The single most important rule in this module, stated as code would state it:
-
-    * `{:error, :destroyed}` **is cached, without expiry.** Destruction is monotonic —
-      a scope that is destroyed stays destroyed forever — so a cached tombstone can
-      only ever be right, and caching it makes reads fail closed even when the provider
-      is unreachable.
-    * The **absence** of a tombstone is **never cached** as such. There is no "not
-      destroyed" entry, ever.
-    * `{:error, :not_found}` is never cached. A scope with no key at version N may have
-      one at version N a moment later, and caching absence here would be the same
-      mistake in a smaller costume.
-    * Any other error — a transport failure, a provider outage — is never cached, in
-      either direction. An outage is not an answer.
-
-  Caching `{:ok, key}` is, strictly speaking, an implicit cache of "not destroyed", and
-  pretending otherwise would be the fifth fail-open tombstone read in this project's
-  history. What contains it is the two mechanisms above: synchronous cluster-wide
-  eviction on the destroy path, and a short TTL as the floor for everything else.
+  A cached key lets a caller skip the tombstone check. Synchronous eviction
+  and the TTL limit how long that can happen after erasure.
 
   ## The generation fence
 
-  A read that misses can race a `destroy/1` and repopulate the cache *after* the
-  eviction, which would resurrect the scope for a full TTL. Every `fetch` returns the
-  scope's generation; `evict_scope/1` bumps it; a `put` carrying a stale generation is
-  dropped. `destroy/1` evicts both before and after the wrapped provider's destroy, so
-  the only writes that can survive are ones that were already committed before the
-  erasure began.
+  A cache miss can start before erasure and finish after eviction. To stop
+  the late result from refilling the cache, each `fetch` returns the scope's
+  generation. `evict_scope/1` advances it and `put` rejects stale generations.
+  `destroy/1` evicts both before and after the wrapped provider destroys the keys.
 
   ## `:mac` keys pass through uncached
 
-  Only the `:data` keyring is cached. A `:mac` key request (see *Purposes* in
-  `AshVault.KeyProvider`) goes straight to the wrapped provider every time, gated only by
-  this cache's own tombstone: a scope already known to be destroyed answers
-  `{:error, :destroyed}` without a round trip, and a `:destroyed` answer from the wrapped
-  provider is remembered exactly as it is for `:data`. Caching MAC keys would need a slot
-  per purpose in every `AshVault.KeyCache` backend, and a second keyring for `destroy/1`
-  to evict before erasure is true; until that exists, passing through is the answer that
-  cannot be stale.
+  Only the `:data` keyring is cached. MAC requests check the local tombstone,
+  then go to the wrapped provider if the scope hasn't been marked destroyed.
+  The cache remembers `{:error, :destroyed}` for the whole scope.
 
   ## Options
 

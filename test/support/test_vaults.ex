@@ -86,9 +86,7 @@ end
 
 defmodule AshVault.Test.Support.FailingRotateProvider do
   @moduledoc """
-  A key provider with a fixed key whose `rotate/1` always fails.
-
-  Used to prove that a failed opportunistic rotation never fails a write.
+  Simulate a failed opportunistic rotation while the current key still works.
   """
 
   @behaviour AshVault.KeyProvider
@@ -205,11 +203,8 @@ end
 
 defmodule AshVault.Test.Support.DestroyedRotateProvider do
   @moduledoc """
-  A fixed-key provider whose `rotate/1` reports `{:error, :destroyed}`.
-
-  Models a write racing a `destroy!`: `rotate_best_effort` used to swallow this, log a
-  warning, and encrypt under the pre-destroy key — a "successful" write storing
-  ciphertext nobody can ever read.
+  Simulate erasure between fetching a key and rotating it. A rotation that
+  returns `{:error, :destroyed}` must stop the write.
   """
 
   @behaviour AshVault.KeyProvider

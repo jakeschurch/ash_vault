@@ -1,15 +1,9 @@
 defmodule AshVault.LookupRotationTest do
   @moduledoc """
-  The regression guard for the one failure mode that would ship silently.
-
-  If a lookup token were derived from the rotating data encryption key, then
-  `AshVault.rotate_key!/2` would change every future token while every stored token still
-  reflected the old key. Existing rows would stop matching their own value. Nothing would
-  raise. `unique?` would stop preventing duplicates. Users could not log in.
-
-  It would pass any test that writes a row and immediately reads it back, which is why
-  this file exists separately and asserts the property two ways: at the provider
-  contract, and end to end through Ash.
+  Check that the lookup key stays stable across data key rotation, both at
+  the provider and through Ash. Existing rows must still match new queries
+  and prevent duplicates. A write and read within one key version wouldn't
+  catch a change in the lookup token.
   """
 
   use ExUnit.Case, async: false

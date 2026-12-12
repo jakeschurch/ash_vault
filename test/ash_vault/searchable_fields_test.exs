@@ -350,9 +350,7 @@ defmodule AshVault.SearchableFieldsTest do
   end
 
   describe "a missing tenant" do
-    # The hazard this whole describe block exists for: an empty result here would read
-    # as "no such row" at a login form, an availability check or a dedupe pass, and it
-    # would sail through review.
+    # An empty result would hide a missing tenant from the caller.
     setup do
       doc =
         EtsSecretDoc

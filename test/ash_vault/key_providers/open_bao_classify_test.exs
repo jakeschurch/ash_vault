@@ -1,11 +1,8 @@
 defmodule AshVault.KeyProviders.OpenBaoClassifyTest do
   @moduledoc """
-  The fail-closed tombstone and transit-key classifiers, tested directly.
-
-  These need no server: the bodies below were captured with `curl` against
-  `openbao/openbao:2.6.2` (the shapes that decide erasure), plus the shapes an ingress
-  or reverse proxy in front of it produces — which are precisely the ones that cannot
-  be provoked from a healthy dev server, and precisely the ones that used to fail open.
+  Test tombstone and Transit key responses without a live server. The
+  fixtures include responses captured from `openbao/openbao:2.6.2` and
+  examples of ingress and reverse proxy errors.
   """
 
   use ExUnit.Case, async: true
@@ -47,18 +44,13 @@ defmodule AshVault.KeyProviders.OpenBaoClassifyTest do
       assert OpenBao.classify_tombstone(404, @soft_deleted) == :destroyed
     end
 
-    # Finding 2. The provider used to mount the KV engine here and retry — which
-    # creates the store EMPTY, so the retry gets the genuine-absence shape and every
-    # destroyed tenant resurrects. Auto-provisioning the store that holds your
-    # tombstones is fail-open by construction.
+    # Creating an empty mount on read would hide every existing tombstone.
     test "a missing KV mount is an outage, never :absent" do
       assert OpenBao.classify_tombstone(404, @route_missing) ==
                {:unavailable, :kv_mount_unavailable}
     end
 
-    # Finding 4, resurrection direction. `errors/1` returned [] for ANY body that was
-    # not a parsed JSON map — an ingress HTML 404 during a config reload, a gateway
-    # error page — so a destroyed tenant read as intact.
+    # A proxy can return an HTML 404 even when a tombstone exists.
     test "a 404 whose body is not a positively-absent JSON body is an outage" do
       for body <- [
             "<html><head><title>404 Not Found</title></head></html>",
@@ -82,9 +74,7 @@ defmodule AshVault.KeyProviders.OpenBaoClassifyTest do
       assert OpenBao.classify_tombstone(200, @present) == :destroyed
     end
 
-    # Finding 4, other direction. `status: 200 -> {:error, :destroyed}` with no body
-    # check: a proxy answering 200 at the tombstone path made EVERY scope report
-    # KeyDestroyed. Fail-closed, but exactly the confusion threat-model §8 forbids.
+    # A proxy can also return 200 without a tombstone.
     test "a 200 that is not a KV-v2 read is an outage, not erasure" do
       for body <- [
             "<html><body>Welcome to nginx</body></html>",
@@ -109,11 +99,7 @@ defmodule AshVault.KeyProviders.OpenBaoClassifyTest do
   end
 
   describe "classify_transit_key/2" do
-    # Finding 5. `destroy/1` decided "there was nothing to delete" by matching the bare
-    # substring "not found" on the *config* call, issued before any delete — a string
-    # that also appears in policy denials and proxy-surfaced 400s. On a match the
-    # delete was never issued, the tombstone was written, and the operator closed the
-    # ticket on a key that is still present and still exportable.
+    # A policy denial can say "not found" before the provider even tries to delete the key.
     test "absence must be positively identified, never inferred from a message" do
       assert OpenBao.classify_transit_key(404, %{"errors" => []}) == :absent
 

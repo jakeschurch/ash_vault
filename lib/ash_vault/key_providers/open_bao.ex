@@ -4,8 +4,8 @@ defmodule AshVault.KeyProviders.OpenBao do
 
   ## How it works
 
-  Each scope gets one **exportable transit key**, and that key *is* the scope's key
-  material. Transit key versions map 1:1 onto AshVault key versions:
+  Each scope gets an **exportable Transit key** for encryption. Its versions
+  map directly to AshVault key versions.
 
     * `current_key/1` reads the transit key's metadata, creating the key (version 1) on
       first use, and exports the latest version's raw bytes.
@@ -19,15 +19,13 @@ defmodule AshVault.KeyProviders.OpenBao do
 
   > #### `exportable: true` {: .warning}
   >
-  > Anything holding a `transit/export` capability on these keys can read raw key
-  > material. The AshVault application needs exactly that capability; nothing else
-  > should have it. The exported key is also a refcounted binary on a process heap for
-  > the life of the call and beyond, which the BEAM will not zero.
+  > Restrict `transit/export` on these keys to the AshVault application. Anyone
+  > with that capability can read the raw key bytes. Exported keys are BEAM
+  > binaries and can stay in memory after the call returns.
   >
-  > `AshVault.KeyProviders.OpenBaoTransit` is the sibling provider that never exports:
-  > it runs the AEAD inside OpenBao instead, at the cost of one network round trip per
-  > value and no support for searchable fields. See
-  > [Threat model](threat-model.md) for which to choose.
+  > To keep key material inside OpenBao, use `AshVault.KeyProviders.OpenBaoTransit`.
+  > It performs encryption and decryption remotely and doesn't support searchable
+  > fields. See the [threat model](threat-model.md) for help choosing a provider.
 
   ## Configuration
 
@@ -123,11 +121,10 @@ defmodule AshVault.KeyProviders.OpenBao do
   that version's encryption key — and `rotate/2` rotates it without touching the data key.
   `destroy/1` deletes it under the same tombstone as everything else.
 
-  It is created as `aes256-gcm96`, not as transit's dedicated `hmac` type, and only its
-  HMAC half is ever used. Verified against openbao 2.6.2: an `hmac`-type key's metadata
-  carries no per-version `keys` map, so it has no creation time, and a `created_at`
-  this provider would have to fabricate is exactly the bug `created_at/2` exists to
-  refuse.
+  The provider creates an `aes256-gcm96` key and uses only its HMAC key.
+  On OpenBao 2.6.2, the dedicated `hmac` type omits the per-version `keys`
+  metadata. Without a creation time, the provider can't tell when the key
+  is due for age-based rotation.
 
   ## Transit key names
 

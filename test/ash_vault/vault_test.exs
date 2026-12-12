@@ -121,10 +121,7 @@ defmodule AshVault.VaultTest do
       end
     end
 
-    # P2 #16. The test above cannot distinguish "the AAD bound the scope" from "the two
-    # tenants simply have different keys" — with per-scope keys, decryption would fail
-    # either way. FixedKeyVault hands out the SAME key for every scope, so the ONLY
-    # thing that differs between these two calls is the scope inside the AAD.
+    # FixedKeyVault keeps the key constant so only the scope in the AAD changes.
     test "cross-scope decrypt fails on the AAD alone, with an identical key" do
       acme = ctx(tenant: "acme")
       globex = ctx(tenant: "globex")
@@ -214,12 +211,7 @@ defmodule AshVault.VaultTest do
   end
 
   describe "truncated authentication tags" do
-    # Finding 6. `:crypto.crypto_one_time_aead/7` on OTP 29 accepts a truncated GCM tag
-    # and compares only its leading bytes (verified: 1, 2, 4, 8, 12 all return
-    # plaintext; only a 0-byte tag is rejected). The envelope carries `tag_len` as a
-    # byte straight out of the database, and GCM is CTR mode — so anyone who can write
-    # a row could XOR the ciphertext to a chosen plaintext, set `tag_len: 1`, and
-    # enumerate 0x00..0xFF for a guaranteed forgery within 256 reads.
+    # OTP 29 accepts short GCM tags. AshVault must enforce the full tag length itself.
     test "a 1-byte-tag forgery of a chosen plaintext is rejected in all 256 attempts" do
       plaintext = "hunter2"
       desired = "pwned!!"
@@ -295,7 +287,6 @@ defmodule AshVault.VaultTest do
       end
     end
 
-    # P2 #18: runtime.ex's UnsupportedCipher branch had no end-to-end coverage.
     test "an envelope naming an unregistered cipher raises UnsupportedCipher" do
       blob = TenantVault.encrypt!("hunter2", ctx())
       {:ok, env} = Envelope.decode(blob)
@@ -509,9 +500,7 @@ defmodule AshVault.VaultTest do
   end
 
   describe "rotation racing a destroy (finding 12)" do
-    # rotate_best_effort used to swallow {:error, :destroyed}, log a warning and encrypt
-    # under the pre-destroy key. The write "succeeded" and stored ciphertext nobody can
-    # ever read — the exact opposite of what crypto-erasure promises.
+    # Writing with the old key after erasure would leave the new ciphertext unreadable.
     test "an opportunistic rotation that reports :destroyed raises KeyDestroyed" do
       log =
         capture_log(fn ->

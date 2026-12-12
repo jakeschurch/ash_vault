@@ -1,6 +1,8 @@
 # AshVault crypto core — authoritative spec (v1)
 
-Binding decisions. Implementations MUST match exactly; tests assert on these bytes.
+The v1 wire format is a compatibility contract. Implementations must produce
+the exact bytes described here. The tests check those bytes. Where the original
+text and the corrections in section 11 differ, use the corrections.
 
 ## Module list (crypto core, no Ash dependency at runtime)
 
@@ -306,5 +308,4 @@ start a uniquely-named Memory provider per test with `start_supervised!`.
    returns `:ok` and raises on provider failure. The `KeyProvider` callbacks stay
    tuple-returning (`rotate/1 :: {:ok, version} | {:error, term}`, `destroy/1 :: :ok | {:error, term}`);
    only the Vault-level bang functions raise.
-4. A third provider, `AshVault.KeyProviders.Local` (filesystem-backed), is specified in
-   docs/LOCAL_PROVIDER_SPEC.md. It is NOT part of the crypto-core work item.
+4. The filesystem provider has its own [Local specification](LOCAL_PROVIDER_SPEC.md).

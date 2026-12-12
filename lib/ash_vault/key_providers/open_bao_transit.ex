@@ -1,52 +1,38 @@
 defmodule AshVault.KeyProviders.OpenBaoTransit do
   @moduledoc """
-  An `AshVault.KeyProvider` backed by OpenBao `transit` that **never exports key
-  material**.
+  An `AshVault.KeyProvider` that keeps keys inside OpenBao. Transit handles
+  encryption and decryption, so the application never receives the key bytes.
 
-  This is the sibling of `AshVault.KeyProviders.OpenBao`, and the difference is the
-  whole point: that provider exports a scope's raw DEK so an in-process cipher can use
-  it, and this one does not export anything ever. Encryption and decryption happen
-  *inside* OpenBao, through `transit/encrypt` and `transit/decrypt`. The key bytes never
-  become an Elixir term, never land on a process heap, and never appear in a crash dump,
-  a core file or a `:erlang.system_info(:procs)` dump — because they never leave the
-  server.
-
-  > #### The cost is three network round trips per value {: .warning}
+  > #### Three network round trips per value {: .warning}
   >
-  > Per *value*, not per query — and three, not one. Measured with a
-  > `[:finch, :request, :stop]` counter in
-  > `test/ash_vault/ciphers/open_bao_transit_test.exs`:
+  > For an existing key, the provider checks the tombstone and reads metadata
+  > from `transit/keys`. The cipher then calls `transit/encrypt` or
+  > `transit/decrypt`. The first write also creates the key.
   >
-  >   * **encrypt: 3 calls** — tombstone read, `transit/keys` metadata read, then
-  >     `transit/encrypt`. A scope's very first encrypt adds the key-create call.
-  >   * **decrypt: 3 calls** — tombstone read, `transit/keys` metadata read, then
-  >     `transit/decrypt`.
+  > `AshVault.Cipher` processes one value at a time. Reading two encrypted
+  > fields on 50 rows takes about 300 requests. At 1 ms per round trip,
+  > that's about 300 ms if the requests run serially.
   >
-  > For comparison, measured the same way, `AshVault.KeyProviders.OpenBao` costs 3 on
-  > encrypt and **2** on decrypt, and `AshVault.KeyProviders.Cached` collapses both to
-  > **0** on a cache hit. This provider gets nothing from that wrapper: `Cached` caches
-  > a key only when it `is_binary/1`, so a handle passes through uncached on every call.
-  > Transit also has batch endpoints, but the `AshVault.Cipher` contract is one value at
-  > a time, so they go unused.
+  > The exporting `AshVault.KeyProviders.OpenBao` uses three requests to
+  > encrypt and two to decrypt. A cache hit skips those requests.
+  > `AshVault.KeyProviders.Cached` only caches binary keys, so handles from
+  > this provider pass through uncached.
   >
-  > A page of 50 rows with two encrypted columns is therefore ~300 calls, ~300 ms of
-  > serialised latency at a 1 ms round trip. Choose this provider when key material in
-  > BEAM memory is the threat you are actually defending against, and measure before you
-  > roll it out broadly.
+  > See `test/ash_vault/ciphers/open_bao_transit_test.exs` for the request
+  > counts measured with `[:finch, :request, :stop]`.
 
   ## How it works
 
-  A `AshVault.KeyProvider` callback has to return *something* as the key. This one
-  returns an opaque `AshVault.Key` handle naming the transit key and the version to use:
+  The provider returns an opaque `AshVault.Key` handle with the Transit key
+  name and version.
 
       %AshVault.Key{ref: {"ashvault_nx_dGVuYW50XzQy", 3}, owner: AshVault.KeyProviders.OpenBaoTransit}
 
-  The handle carries no secret — only a name and an integer — and it is a pure,
-  deterministic function of the scope and the version, so two calls for the same scope
-  and version are equal terms. `AshVault.Ciphers.OpenBaoTransit` is the only cipher that
-  understands it; every other cipher returns `{:error, :opaque_key_unsupported}` and
-  `AshVault.Vault.Runtime` raises `AshVault.Errors.OpaqueKeyUnsupported` naming both
-  modules. There is deliberately no unwrap path.
+  The handle contains no secret. The same scope and version always produce
+  the same handle. Pair this provider with `AshVault.Ciphers.OpenBaoTransit`.
+  Incompatible ciphers return `{:error, :opaque_key_unsupported}`, and
+  `AshVault.Vault.Runtime` raises `AshVault.Errors.OpaqueKeyUnsupported`
+  naming both modules. The handle can't be converted into key bytes.
 
       defmodule MyApp.Vault do
         use AshVault.Vault,
@@ -85,19 +71,14 @@ defmodule AshVault.KeyProviders.OpenBaoTransit do
 
   ## The key is verified non-exportable on every metadata read
 
-  Creating a transit key that already exists is a **silent no-op** on OpenBao 2.6.2: the
-  server returns the existing metadata and ignores the `exportable` flag you sent
-  (verified live). So posting `exportable: false` is not a guarantee — if the key was
-  already created exportable, by `AshVault.KeyProviders.OpenBao` or by an operator, this
-  provider would quietly be using exportable key material while its moduledoc promised
-  otherwise.
+  On OpenBao 2.6.2, creating a key that already exists returns the existing
+  metadata and ignores the requested `exportable` setting. A request with
+  `exportable: false` can therefore return an exportable key.
 
-  `current_key/1` and `get_key/2` therefore *read* `data.exportable` back and refuse
-  with `AshVault.Errors.ProviderUnavailable` (`reason: {:exportable_key, name}`) if it
-  is true. The claim in the headline is a checked invariant, not a hope.
-
-  This is checked when a key handle is obtained, not on every transit call — flipping a
-  key to exportable mid-request is not defended against, and cannot be from here.
+  `current_key/1` and `get_key/2` check `data.exportable` before issuing a
+  handle. If it's true, they return `AshVault.Errors.ProviderUnavailable`
+  with `reason: {:exportable_key, name}`. This check can't catch a change to
+  the key's export policy after the handle has been issued.
 
   ## Transit key names are deliberately distinct from the exporting provider's
 

@@ -1,12 +1,13 @@
 # Mix task family — spec
 
-All operator-facing AshVault operations are Mix tasks under the `ash_vault.` namespace.
-The library exposes plain functions too (`AshVault.rotate_key!/2`, `AshVault.destroy_keys!/2`),
-but an operator should never have to open IEx to run a migration or a key operation.
+These are the original task designs. Use `mix help ash_vault.<task>` for
+current flags and [Operations](../topics/operations.md) for deployment steps.
+For a rename-based migration, pause readers and writers through full
+verification. See [Migrating from plaintext](../topics/migrating-from-plaintext.md).
 
 | Task | Purpose | Destructive |
 |---|---|---|
-| `mix ash_vault.backfill` | encrypt an existing plaintext column, online | no (writes ciphertext only) |
+| `mix ash_vault.backfill` | encrypt values from an existing plaintext column | no (writes data) |
 | `mix ash_vault.verify` | decrypt a sample and compare against a plaintext column | no |
 | `mix ash_vault.key_info` | show a scope's key name, current version, per-version timestamps, tombstone state | no |
 | `mix ash_vault.rotate` | rotate a scope's key | no (old ciphertext still decrypts) |
@@ -21,7 +22,7 @@ Shared conventions for all of them:
 - Non-zero exit on any failure, so they compose in a deploy script.
 - One `key=value` line per unit of progress; a human-readable summary last.
 
-## `mix ash_vault.destroy_keys` — the dangerous one
+## `mix ash_vault.destroy_keys` — permanent erasure
 
 This is the task that makes customer data permanently unreadable. It must:
 
@@ -35,27 +36,21 @@ This is the task that makes customer data permanently unreadable. It must:
 
 ## `mix ash_vault.backfill`
 
-Turns an existing plaintext column into an encrypted one, online, without a giant
-transaction. Implements §20 of the plan: **expand, backfill, cut over, contract**.
+Backfill the ciphertext column in batches. Keep readers, writers and background
+jobs paused during a rename-based migration. The schema changes don't need keys.
+The backfill and verification do.
 
 ## The migration shape this supports
 
-Starting point: `users.email` exists and holds plaintext.
-
-1. **Expand** — add `encrypted_email` (an ordinary Ash/Ecto schema migration, no keys needed)
-   and keep `email` as a plain attribute. Do NOT put `email` under `ash_vault` yet.
-2. **Deploy** the transitional code: the resource declares
-   `encrypt :email_encrypted_target, backfill_from: :email` — or, more simply, the operator
-   runs the task with `--from email`. Both writes still go to plaintext.
-3. **Backfill** with this task, with the key provider running.
-4. **Verify** with `--verify`.
-5. **Cut over** — move `:email` under `ash_vault`, so the transformer replaces the attribute
-   with the calculation. Reads and writes now go through the vault.
-6. **Contract** — drop the plaintext column in a later migration.
-
-The guide must state plainly that step 5 is the irreversible one and should follow a
-successful `--verify`, and that schema migrations never need keys while data migration always
-does.
+1. Rename `users.email` to `legacy_email` and add `encrypted_email`. Allow null
+   values in the legacy column before resuming inserts.
+2. Deploy a transitional resource with `encrypt :email, backfill_from: :legacy_email`.
+   Only migration tasks should use it while rows are missing ciphertext.
+3. Run the backfill with the provider online.
+4. Verify every row with `--verify --sample 0`. Resolve any mismatch before cutover.
+5. Switch readers and writers to the encrypted field and resume traffic.
+6. Remove `backfill_from` and the legacy attribute when you drop the plaintext
+   column in a later migration.
 
 ### CLI
 
@@ -84,13 +79,12 @@ mix ash_vault.backfill MyApp.Accounts.User email [options]
   the resource, the target field, and the tenant — the same AAD as a normal write, or the
   backfilled rows will not decrypt afterwards. There must be a test asserting a backfilled
   row decrypts through the ordinary read path.
-- Write with a bulk update that touches **only** the encrypted column
-  (`Ash.bulk_update` with `return_records?: false`), authorize?: false, and an explicit
-  `skip_unknown_inputs`. Do not run the resource's normal changes.
+- Guard each update against a changed source or populated target. Stop on a
+  conflict and report the last completed batch. Earlier writes may have committed.
 - Progress to stdout every batch: rows done, rows remaining, rows/sec, ETA, elapsed.
   Final line is a summary. Keep it parseable — one `key=value` line per batch.
-- `--verify` reads a sample (10% or 1000 rows, whichever is smaller, plus the first and last
-  row), decrypts, and compares to the plaintext column. Non-zero exit on any mismatch.
+- `--verify` compares decrypted values against the source without writing.
+  Use `--sample 0` for every row. Fail on mismatches and unreadable rows.
 - Fail fast: check the provider is reachable **before** the first batch, and surface
   `ProviderUnavailable` as a clear message rather than writing half a table. If the provider
   goes away mid-run, stop at the batch boundary and print the resume command including

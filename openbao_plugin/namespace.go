@@ -59,8 +59,8 @@ func namespaceResult(ready, retired bool) (*logical.Response, error) {
 	return response(map[string]interface{}{"protocol": Protocol, "namespace": 2, "ready": ready, "retired": retired}), nil
 }
 
-// The caller owns a real storage transaction. Copies, deletion, and the migration
-// marker commit together; no key bytes ever cross the operator HTTP connection.
+// Commit the copies, deletion and migration marker in the caller's transaction.
+// Key bytes stay on the server.
 func migrateNamespace(ctx context.Context, req *logical.Request, s logical.Storage, name string, legacyRetired, rollback bool) (*logical.Response, error) {
 	if !strings.HasPrefix(name, namespacePrefix+"nx_") {
 		return invalid("scope does not require namespace migration")

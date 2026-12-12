@@ -1,16 +1,13 @@
 defmodule AshVault.Telemetry do
   @moduledoc """
-  The `:telemetry` events AshVault emits, and the rules about what may appear in them.
-
-  AshVault has no `on_decrypt` callback. It emits telemetry instead, because a compliance
-  audit log, a metric, a trace span and a debug log are four different consumers of the
-  same fact, and only one of them can be a callback.
+  Subscribe to AshVault operations with `:telemetry`. Audit logs, metrics and
+  traces can all use the same events. To track decryption, attach a handler
+  to the `[:ash_vault, :decrypt]` events.
 
   ## Events
 
-  Every event is a [`:telemetry.span/3`](`:telemetry.span/3`), so each name below is a
-  prefix with three concrete events under it — `:start`, `:stop` and `:exception` —
-  following the same convention as `Ash`, `Ecto` and `Finch`.
+  Each prefix in this table identifies a [`:telemetry.span/3`](`:telemetry.span/3`).
+  Append `:start`, `:stop` or `:exception` to get the event name.
 
   | Prefix | Emitted around |
   |---|---|
@@ -21,15 +18,14 @@ defmodule AshVault.Telemetry do
   | `[:ash_vault, :mac, :sign]` | a vault's `mac!/2` — a tag is minted |
   | `[:ash_vault, :mac, :verify]` | a vault's `verify_mac!/4` — a tag is checked |
 
-  One further event is a plain `:telemetry.execute/3`, not a span:
-  `[:ash_vault, :macaroon, :rejected]`, with `%{count: 1}` and `:resource`, `:macaroon` and
-  the precise `:reason` a macaroon was refused for (see [Macaroons](macaroons.md)). It is
-  the only place the pre-signature reasons — which the caller sees collapsed into
-  `:bad_signature` — are visible.
+  To audit erasure, record the outcome of `[:ash_vault, :key, :destroy]`.
+  A `:start` event alone only tells you that someone requested erasure.
 
-  `[:ash_vault, :key, :destroy]` is the compliance-critical one: it is the record that an
-  erasure request was actually executed, and it is the only event whose absence is itself
-  a finding.
+  AshVault also emits `[:ash_vault, :macaroon, :rejected]` with
+  `:telemetry.execute/3`. It reports `%{count: 1}` and includes `:resource`,
+  `:macaroon` and the precise `:reason` in its metadata. This is where you can
+  distinguish failures that callers see as `:bad_signature` before signature
+  verification. See [Macaroons](macaroons.md).
 
   ### Measurements
 
@@ -40,7 +36,7 @@ defmodule AshVault.Telemetry do
 
   ### Metadata
 
-  Common to every event:
+  The spans share these fields.
 
     * `:actor_type` — the actor's struct module, `:map` for a bare map, `:scalar` for a
       bare id, `:unknown`, or `nil`
@@ -49,7 +45,7 @@ defmodule AshVault.Telemetry do
     * `:error` — the error **module**, e.g. `AshVault.Errors.KeyDestroyed` (`:stop`, and
       only when `result: :error`)
 
-  Per event:
+  Each span also includes the following metadata.
 
   | Prefix | Adds |
   |---|---|
@@ -71,11 +67,9 @@ defmodule AshVault.Telemetry do
   because the vault can be configured as a `fun/2` or an MFA, and calling it a second
   time just to label a telemetry event would run user code twice per write.
 
-  On the lifecycle events `:resource`, `:field` and `:phase` come from whatever context
-  the caller passed, so they are `nil` when the rotation or erasure was driven by
-  `mix ash_vault.rotate` / `mix ash_vault.destroy_keys` rather than by a generic action.
-  `:actor_id` is `nil` there too — which is itself the audit-relevant fact: it was an
-  operator at a shell, not a user in the application.
+  Rotation and erasure take `:resource`, `:field` and `:phase` from the caller's
+  context. Those fields and `:actor_id` are `nil` when you run
+  `mix ash_vault.rotate` or `mix ash_vault.destroy_keys` from the shell.
 
   ### `:exception` carries the exception
 

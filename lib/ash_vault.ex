@@ -16,25 +16,23 @@ defmodule AshVault do
         end
       end
 
-  Each encrypted attribute is *replaced*: the plaintext attribute entity is removed, a
-  private `encrypted_<name>` `:binary` attribute takes its place in the data layer, and a
-  calculation of the original name and type decrypts on read. There is no plaintext
-  column, so no data layer can write one.
+  With `encrypt :email`, AshVault replaces the `:email` attribute with a private
+  binary attribute called `:encrypted_email`. You still read `:email` through
+  a calculation that decrypts the value and returns its original type.
 
-  Writes go through an argument of the original name and type plus an
-  `AshVault.Changes.Encrypt` change that encrypts in a `before_action` hook and scrubs the
-  plaintext from `changeset.arguments` and `changeset.params`.
+  Pass `:email` as an action argument when you write. `AshVault.Changes.Encrypt`
+  encrypts it in a `before_action` hook or in `atomic/3` for atomic updates, then
+  removes the plaintext from `changeset.arguments` and `changeset.params`.
 
   See `AshVault.Dsl` for the DSL, `AshVault.Info` for introspection, and
   `AshVault.Serializer` for the plaintext wire format.
 
   ## Limitations
 
-    * The decrypt calculation is `filterable?: false, sortable?: false` — randomized AEAD
-      ciphertext supports neither. For **equality** searching, `encrypt :email,
-      searchable?: true` adds a deterministic `email_lookup` HMAC column beside the
-      ciphertext; see `AshVault.Lookup` and `AshVault.Query`. Ordering and prefix
-      matching remain impossible, by construction.
+    * You can't filter or sort on the decrypt calculation. For equality searches,
+      `encrypt :email, searchable?: true` adds a deterministic `email_lookup` HMAC
+      column. See `AshVault.Lookup` and `AshVault.Query`. The token doesn't support
+      ordering or prefix matching.
     * Encrypted attributes on *embedded* resources require ash >= 3.26, which is when
       `Ash.Type.Binary` started handling its own base64 encoding.
   """
@@ -58,29 +56,23 @@ defmodule AshVault do
   alias AshVault.Errors.SerializationFailed
 
   @doc """
-  Rotate the key for `scope` in `vault`, minting a new key version.
-
-  Existing values keep decrypting with their original key version; new writes use the
-  new one.
+  Create a new key version for `scope` in `vault`. New writes use that version.
+  Existing values still decrypt with the version stored in their envelope.
 
   > #### Rotation does not touch lookup tokens {: .info}
   >
-  > A searchable field's `<field>_lookup` token is an HMAC under the provider's
-  > **lookup key**, which is a separate, non-rotating, per-scope secret
-  > (`c:AshVault.KeyProvider.lookup_key/1`). Rotating the data key leaves every stored
-  > token valid and every query still matching, which is the whole point: if rotation
-  > moved the tokens, existing rows would silently stop being findable and `unique?`
-  > would silently stop preventing duplicates.
+  > Each scope has a separate, non-rotating **lookup key**
+  > (`c:AshVault.KeyProvider.lookup_key/1`). Searchable fields use it to derive
+  > HMAC tokens. Rotating the data key leaves lookups and uniqueness checks intact.
   >
   > Changing a lookup key requires a coordinated rebuild of every affected token.
   > `mix ash_vault.backfill --lookup` fills missing tokens only.
 
   ## Rotating the `:mac` keyring
 
-  `opts` takes `purpose: :mac` to rotate the scope's MAC keyring instead of its data
-  key. New tags are minted under the new version; tags minted under older versions keep
-  verifying, because the old versions stay fetchable. Neither keyring's rotation moves
-  the other. See [Key purposes and MACs](key-purposes-and-macs.md).
+  Pass `purpose: :mac` to rotate only the MAC keyring. New tags use the new
+  version. Older versions stay available so you can still verify existing tags.
+  See [Key purposes and MACs](key-purposes-and-macs.md).
   """
   @spec rotate_key!(module(), term(), AshVault.Context.t() | nil, keyword()) ::
           {:ok, non_neg_integer()}

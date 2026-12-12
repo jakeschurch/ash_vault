@@ -117,8 +117,7 @@ func (b *backend) request(ctx context.Context, req *logical.Request, d *framewor
 	return resp, nil
 }
 
-// Reject options we cannot honor rather than returning a plausible success for
-// Transit features this deliberately restricted backend does not implement.
+// Reject unsupported Transit options so callers know the request wasn't applied.
 func validFields(req *logical.Request) bool {
 	allowed := map[string]bool{"name": true, "kind": true, "version": true}
 	var fields []string

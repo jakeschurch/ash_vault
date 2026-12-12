@@ -177,11 +177,7 @@ defmodule AshVault.Test.Support.KeyProviderCases do
           assert {:error, :destroyed} = rotate(provider, scope)
         end
 
-        # Finding 9. Local raised, Memory accepted any term, and OpenBao ran
-        # `:erlang.term_to_binary/1` — making BOTH the transit key name and the
-        # tombstone path functions of the OTP external term format. An OTP encoding
-        # change relocates the tombstone (scope resurrects with a fresh key) and the
-        # key name (every existing ciphertext becomes KeyNotFound).
+        # Scope bytes must stay stable across OTP upgrades to locate the key and tombstone.
         test "a non-binary scope is rejected identically by every provider",
              %{provider: provider} do
           for bad <- [:atom, 42, {:tuple, 1}, %{a: 1}, ["list"], nil] do
@@ -207,8 +203,7 @@ defmodule AshVault.Test.Support.KeyProviderCases do
           assert {:ok, 2} = rotate(provider, scope)
         end
 
-        # Finding 15 / P2 #18: version is part of the public API, and a provider must
-        # not read a file (or an endpoint) named by an unvalidated term.
+        # Validate versions before building a file path or endpoint.
         test "a zero, negative or non-integer version is :not_found",
              %{provider: provider, scope: scope} do
           scope = scope.()
@@ -220,9 +215,7 @@ defmodule AshVault.Test.Support.KeyProviderCases do
           end
         end
 
-        # Finding 11. OpenBao fabricated `created_at: DateTime.utc_now()` when the
-        # metadata was missing. A key that is always "created now" is never older than
-        # a `max_age`, so age-based rotation silently never fires.
+        # Using the read time for created_at would prevent max_age rotation.
         test "created_at is stable across calls and never moves backwards on rotate",
              %{provider: provider, scope: scope} do
           scope = scope.()

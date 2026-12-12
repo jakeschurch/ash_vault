@@ -1,39 +1,25 @@
 defmodule AshVault.Ciphers.OpenBaoTransit do
   @moduledoc """
-  The AEAD half of `AshVault.KeyProviders.OpenBaoTransit`: encryption and decryption
-  happen inside OpenBao, so no key material ever enters the BEAM.
+  Encrypt and decrypt values in OpenBao using a handle from
+  `AshVault.KeyProviders.OpenBaoTransit`. The handle identifies the key and
+  version. The key bytes stay in OpenBao.
 
-  Every other `AshVault.Cipher` is a local `:crypto` call over a key the provider handed
-  it. This one has no key. It receives an `AshVault.Key` handle naming a transit key and
-  a version, and turns each `encrypt/3` and `decrypt/3` into one HTTP call to
-  `transit/encrypt` / `transit/decrypt`.
-
-  > #### One network round trip per value, *here* {: .warning}
+  > #### Count requests per value {: .warning}
   >
-  > This module contributes one call per `encrypt/3` and one per `decrypt/3`. The value
-  > costs **three** end to end: `AshVault.KeyProviders.OpenBaoTransit` reads the scope's
-  > tombstone and the transit key's metadata before handing over the handle this module
-  > uses. Measured, not estimated — see the `[:finch, :request, :stop]` counter in
-  > `test/ash_vault/ciphers/open_bao_transit_test.exs`, and
-  > `AshVault.KeyProviders.OpenBaoTransit` for when that trade is worth making.
+  > Each `encrypt/3` or `decrypt/3` makes one HTTP request. For an existing
+  > key the provider has already checked the tombstone and read the key
+  > metadata, bringing the total to **three requests per value**. See
+  > `test/ash_vault/ciphers/open_bao_transit_test.exs` for the measured counts.
 
-  ## AAD is real here, verified against the live server
+  ## Associated data
 
-  `transit/encrypt` accepts `associated_data`, and OpenBao binds it into the GCM tag.
-  Verified against openbao 2.6.2: decrypting with different associated data, or with
-  none, returns `400 "cipher: message authentication failed"`. A control probe sending a
-  genuinely unrecognised parameter comes back with
-  `warnings: ["Endpoint ignored these unrecognized parameters: [bogus_param]"]`, and
-  `associated_data` produces no such warning — so it is being consumed, not dropped.
+  The cipher base64-encodes the bytes from `AshVault.Vault.Runtime.build_aad/2`
+  and sends them as `associated_data`. OpenBao binds the scope, resource and
+  field into the GCM tag. On OpenBao 2.6.2, changing or omitting those bytes
+  on decryption returns `400 "cipher: message authentication failed"`.
 
-  The AAD is `AshVault.Vault.Runtime.build_aad/2` verbatim, base64-encoded for the JSON
-  body. Cross-tenant, cross-resource and cross-field ciphertext substitution therefore
-  fail exactly as they do under `AshVault.Ciphers.AES.GCM`. This guarantee is **not**
-  weakened by moving the AEAD into OpenBao.
-
-  `context` (transit's key-derivation input) is deliberately not used: it only applies to
-  `derived: true` keys and would change what a key *is*, rather than binding data to a
-  ciphertext.
+  Transit's `context` parameter selects a derived key. It only applies to
+  `derived: true` keys and serves a different purpose from `associated_data`.
 
   ## What goes in the envelope
 

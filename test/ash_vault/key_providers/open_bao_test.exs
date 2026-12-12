@@ -55,8 +55,7 @@ defmodule AshVault.KeyProviders.OpenBaoTest do
   use AshVault.Test.Support.KeyProviderCases, setup: &__MODULE__.configure_provider/1
 
   setup_all do
-    # The tombstone READ path no longer mounts the KV engine on demand (finding 2), so
-    # the mount is now explicit operator setup — here, and in production.
+    # The operator provisions the tombstone store before the first read.
     Application.put_env(:ash_vault, OpenBao,
       address: @address,
       token: @token,
@@ -231,9 +230,7 @@ defmodule AshVault.KeyProviders.OpenBaoTest do
   end
 
   describe "a missing KV mount (finding 2)" do
-    # The provider used to see 404 "no handler for route", CREATE the KV engine, retry,
-    # get the genuine-absence shape from the empty store, and answer :absent. Every
-    # destroyed tenant resurrected, with no attacker and no race.
+    # Creating a fresh KV mount here would make erased scopes look unused.
     test "is ProviderUnavailable on every read path, and the mount is not created",
          %{scope: scope} do
       scope = scope.()
@@ -251,7 +248,6 @@ defmodule AshVault.KeyProviders.OpenBaoTest do
         assert {:error, %ProviderUnavailable{reason: :kv_mount_unavailable}} = result
       end
 
-      # The actual regression: nothing provisioned the tombstone store behind our back.
       assert %{status: status} = raw(:get, "/v1/sys/mounts/#{missing}")
       assert status in [400, 404], "the read path created the KV mount (status #{status})"
     end
@@ -268,10 +264,7 @@ defmodule AshVault.KeyProviders.OpenBaoTest do
   end
 
   describe "destroy confirms the key is gone (finding 5)" do
-    # `destroy/1` used to report :ok from a 400 on the deletion_allowed CONFIG call —
-    # issued BEFORE any delete — whenever the message matched the bare substring
-    # "not found", which also appears in policy denials. The key stayed present and
-    # exportable while the tombstone was written and the operator closed the ticket.
+    # Check Transit directly. The tombstone alone would hide a key left behind.
     test "the transit key really is absent afterwards", %{scope: scope} do
       scope = scope.()
       name = OpenBao.key_name(scope)

@@ -1,18 +1,12 @@
 # AshVault.KeyProviders.Local — spec
 
-Three providers ship:
+Use `Local` when one application node can own the key directory. Put the
+directory on a separate volume and exclude it from database backups. Restoring
+PostgreSQL must leave the key directory and its tombstones alone.
 
-| Provider | Intended use | Key store |
-|---|---|---|
-| `AshVault.KeyProviders.Memory` | tests, dev | process memory, dies with the node |
-| `AshVault.KeyProviders.Local` | single-node deployments, homelab, dev with persistence | files on disk |
-| `AshVault.KeyProviders.OpenBao` | production / multi-node | OpenBao transit |
-
-`Local` exists because the motivating property — "restoring a PostgreSQL backup must not
-resurrect destroyed keys" — only needs the key store to be **a different system from the
-database**. A directory on a different volume, excluded from the database backup job, is a
-legitimate answer for a single-node app. `Memory` cannot serve that role (it forgets
-everything on restart); OpenBao is overkill for one node.
+`Memory` loses keys when its process exits. For multiple nodes, use
+[OpenBao](OPENBAO_SPEC.md) or the non-exporting Transit provider.
+A shared directory can't coordinate Local's per-node writers.
 
 ## Layout
 

@@ -74,19 +74,14 @@ defmodule AshVault.Vault.Runtime do
           ciphertext: payload.ciphertext
         })
 
-      # A key of the wrong size is a configuration fault. Reporting it as
-      # `ProviderUnavailable` named the CIPHER as the "provider" and told the operator
-      # to retry a permanent misconfiguration forever.
+      # Retrying won't fix an incompatible key size or handle.
       {:error, {:invalid_key_size, actual}} ->
         raise key_size_mismatch(opts, actual)
 
-      # Same reasoning, one step further out: the provider hands out opaque key handles
-      # and this cipher cannot use one. Permanent, and nothing to do with tampering.
       {:error, :opaque_key_unsupported} ->
         raise opaque_key_unsupported(opts, opts.cipher, ctx, :encrypt)
 
-      # A network-backed cipher already knows who was unavailable and why; re-wrapping it
-      # would re-attribute the outage to the cipher module.
+      # Keep the provider and reason reported by the remote cipher.
       {:error, %module{} = error} when module in [ProviderUnavailable, ProviderForbidden] ->
         raise error
 
@@ -143,10 +138,7 @@ defmodule AshVault.Vault.Runtime do
     if is_binary(scope) do
       scope
     else
-      # A description, never the term. `structs: false` used to render a loaded tenant
-      # record as a bare map with every field in it — name, email, billing address — into
-      # an error that Ash then logs and ships to APM. The diagnosis needs the shape only:
-      # "you returned a struct, not a binary".
+      # A tenant record can contain personal data. Only describe its shape in errors.
       raise InvalidScope.exception(
               scope_module: scope_module,
               scope: AshVault.Scope.describe(scope),
