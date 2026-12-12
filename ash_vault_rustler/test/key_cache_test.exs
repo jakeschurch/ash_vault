@@ -185,11 +185,18 @@ defmodule AshVaultRustler.KeyCacheTest do
            %{name: name, backend: backend, key: key} do
         for i <- 1..10 do
           assert :ok = put_current(backend, name, "erased#{i}", :tombstone, :destroyed, :infinity)
+        end
+
+        # Stay at capacity so tied ETS timestamps cannot affect which keys survive.
+        for i <- 1..8 do
           assert :ok = put_current(backend, name, "live#{i}", :current, {:key, key}, 60_000)
         end
 
         assert %{entries: 18, bytes: 256} = backend.stats(name)
-        assert {:ok, {:key, ^key}, _} = backend.fetch(name, "live10", :current)
+
+        for i <- 1..8 do
+          assert {:ok, {:key, ^key}, _} = backend.fetch(name, "live#{i}", :current)
+        end
 
         for i <- 1..10, do: assert(:ok = backend.evict_scope(name, "erased#{i}"))
         assert :ok = put_current(backend, name, "extra", :current, {:key, key}, 60_000)

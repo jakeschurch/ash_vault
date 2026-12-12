@@ -291,6 +291,9 @@ Artifacts cover Linux GNU and musl, plus macOS, on x86_64 and aarch64. Each uses
 
 1. Update the versions in both Mix projects and the native crate, plus the changelog.
    Run the local suites and the release workflow with `dry_run=true` before merging.
+   Also dispatch **NIF release** from the branch with the same version. This runs
+   cipher and cache tests against each packaged archive, using Alpine for musl.
+   A branch run uploads CI artifacts only.
 2. Push the matching `v<version>` tag, for example `v0.3.0`. The release workflow tests
    both packages, builds all six NIF artifacts and publishes `ash_vault` to Hex.
 3. The workflow generates checksums from the published artifacts, includes them in the

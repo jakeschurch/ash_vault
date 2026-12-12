@@ -1,18 +1,5 @@
-# Build the `ashvault_nif` NIF for every target `AshVaultRustler.Native` lists, and attach
-# the artifacts to a release.
-#
-# This is the half of `rustler_precompiled` that cannot be done on a developer machine: the
-# switch in `AshVaultRustler.Native` stays off until artifacts exist at the `base_url` it
-# points at, because a `base_url` aimed at a release that is not there turns every
-# `mix test` in every consuming project into a NIF load failure.
-#
-# Run it by pushing a tag of the form `ash_vault_rustler-v<version>`, matching the
-# `base_url` that `AshVaultRustler.Native` builds. `workflow_dispatch` is there so the
-# matrix can be proved green before a tag is cut and a bad release has to be deleted.
-#
-# After it succeeds, see "Releasing a precompiled NIF" in `ash_vault_rustler/README.md`
-# for the two remaining steps: generate and commit the checksum file, then flip
-# `@precompiled_by_default`.
+# Build each precompiled NIF and exercise the packaged library on its target.
+# A branch dispatch tests the archives without attaching them to a release.
 name: NIF release
 
 on:
@@ -56,12 +43,7 @@ jobs:
           - { target: aarch64-unknown-linux-gnu,   os: ubuntu-24.04-arm, nif: "2.16" }
           - { target: x86_64-unknown-linux-musl,   os: ubuntu-22.04,    nif: "2.16", musl: true }
           - { target: aarch64-unknown-linux-musl,  os: ubuntu-24.04-arm, nif: "2.16", musl: true }
-          # GitHub retired the macos-14 image ("The configuration
-          # 'macos-14-arm64-us-default' is not supported", 2026-11-21), which
-          # cancelled both macOS jobs of the v0.3.0 run before they started.
-          # macos-latest is Apple Silicon; the x86_64 target cross-compiles
-          # there (rust-toolchain installs it, cargo builds with --target).
-          - { target: x86_64-apple-darwin,         os: macos-latest,    nif: "2.16" }
+          - { target: x86_64-apple-darwin,         os: macos-15-intel,  nif: "2.16" }
           - { target: aarch64-apple-darwin,        os: macos-latest,    nif: "2.16" }
 
     steps:
@@ -101,7 +83,8 @@ jobs:
           # suppresses the cdylib entirely — the build succeeds and simply produces
           # no .so, which then fails in packaging rather than here. A NIF is loaded
           # by the BEAM at runtime, so it has to be a shared object.
-          RUSTFLAGS: ${{ matrix.musl && '-C target-feature=-crt-static' || '' }}
+          # Without musl-gcc the host linker can leave a dependency on glibc's loader.
+          RUSTFLAGS: ${{ matrix.musl && '-C target-feature=-crt-static -C linker=musl-gcc' || '' }}
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package it the way rustler_precompiled expects
@@ -132,6 +115,25 @@ jobs:
 
           echo "artifact=${name}.tar.gz" >> "$GITHUB_OUTPUT"
           ls -la "$GITHUB_WORKSPACE/artifacts"
+
+      - uses: erlef/setup-beam@v1
+        if: ${{ !matrix.musl }}
+        with:
+          otp-version: "28"
+          elixir-version: "1.18"
+
+      - name: Load and test the packaged NIF
+        shell: bash
+        env:
+          ARTIFACT: ${{ steps.package.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.musl }}" = true ]; then
+            docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work -e ARTIFACT \
+              elixir:1.18-alpine sh ash_vault_rustler/ci/test-precompiled.sh
+          else
+            sh ash_vault_rustler/ci/test-precompiled.sh
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
