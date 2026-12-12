@@ -1,7 +1,7 @@
 # AshVault DSL
 
-All options live in the `ash_vault do ... end` section of a resource using
-`extensions: [AshVault]`.
+Add `extensions: [AshVault]` to the resource and configure its encrypted fields
+inside `ash_vault do ... end`.
 
 ```elixir
 ash_vault do

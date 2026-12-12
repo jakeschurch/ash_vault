@@ -1,29 +1,27 @@
 # Tenant-scoped encryption
 
-By default, every AshVault value is encrypted under a key belonging to the Ash tenant that
-wrote it. One tenant, one key lineage, one blast radius — and one thing to destroy when
-that customer asks to be deleted.
-
-This page is about how the tenant becomes a key, and the three rules that keeps honest.
+By default, the Ash tenant determines which keys encrypt each value. A tenant's
+resources share those keys, so destroying them erases that tenant's encrypted
+fields across resources.
 
 ## How scope resolution works
 
-`AshVault.Vault.Runtime` resolves the scope on **every** encrypt and every decrypt, as the
-first thing it does:
+`AshVault.Vault.Runtime` resolves the scope on each encrypt and decrypt. On a write
+it calls the scope module configured on your vault.
 
 ```elixir
-scope = resolve_scope!(ctx, opts, :encrypt)
+scope = resolve_scope!(ctx, opts.scope, :encrypt)
 ```
 
-It calls the **vault's** `:scope` module — `AshVault.Scopes.AshTenant` by default — with
-the `%AshVault.Context{}` built at the Ash boundary. The scope key it returns does two
-jobs at once:
+The default module, `AshVault.Scopes.AshTenant`, reads the tenant from the
+`%AshVault.Context{}` built at the Ash boundary. The resulting binary serves
+two purposes.
 
-1. it addresses key material and the tombstone in the provider, and
-2. it is interpolated into the AAD bound into the ciphertext:
+1. It names the key material and tombstone in the provider.
+2. It forms part of the authenticated data bound to each value,
    `"ashvault:v1|" <> scope <> "|" <> inspect(resource) <> "|" <> field`.
 
-Which is why the same tenant must always produce the same key, forever.
+Use the same scope key for the same tenant on every read and write.
 
 ### Finding the tenant
 
@@ -32,20 +30,16 @@ Which is why the same tenant must always produce the same key, forever.
 1. the top-level `:tenant` field — where both Ash callback context structs carry it,
 2. `source_context[:tenant]`, for contexts whose tenant only reached the source context.
 
-Upstream of that, `AshVault.Context.Builder` has already normalized the two different Ash
-callback structs into one plain map, and made two path-specific choices:
+`AshVault.Context.Builder` converts both Ash callback structs into a plain map.
 
-* **Write path** (`from_changeset/3`): `changeset.tenant` wins. It is authoritative and
-  current. The callback context's copy of `source_context` is *stale* — Ash snapshots it
-  during `for_create`/`for_update`, so anything a caller sets with
-  `Ash.Changeset.set_context/2` afterwards never reaches `change/3`. The encrypt change
-  rebuilds it from `changeset.context` inside the hook.
-* **Read path** (`from_calculation/3`): the calculation context's `:tenant` wins, falling
-  back to `source_context[:private][:tenant]` — the same fallback Ash's own calculation
-  builder uses.
+* **Writes.** `from_changeset/3` uses `changeset.tenant`. Ash takes a snapshot
+  of `source_context` during `for_create` or `for_update`. To include later
+  calls to `Ash.Changeset.set_context/2`, the encrypt hook rebuilds the
+  context from `changeset.context`.
+* **Reads.** `from_calculation/3` uses the calculation context's `:tenant`,
+  falling back to `source_context[:private][:tenant]`, just as Ash does.
 
-If neither yields a tenant, you get `AshVault.Errors.MissingScope`, not a fallback to a
-shared key:
+If neither source supplies a tenant, AshVault returns `AshVault.Errors.MissingScope`.
 
 ```
 Cannot encrypt MyApp.Accounts.User.email because no Ash tenant was present.
@@ -54,9 +48,8 @@ This resource uses tenant-scoped encryption.
 Pass a tenant when executing the Ash action or configure another AshVault scope.
 ```
 
-The verb tracks the operation — the decrypt path says "Cannot decrypt". There is no
-`context \\ nil` default anywhere in AshVault: silently encrypting tenant data under a
-shared key, where it survives that tenant's erasure, is not a helpful fallback.
+On a read the message says "Cannot decrypt". Falling back to a shared key
+would let the data survive the tenant's erasure.
 
 ### `Ash.ToTenant` normalization
 
@@ -84,15 +77,14 @@ Ash's own `Ash.ToTenant` protocol reduces a resource struct to its primary key f
 same reason; AshVault's struct clause agrees with it for the ordinary case of a
 single-attribute primary key.
 
-That last row is worth its own error branch, because the naive thing — falling through to
-the missing-tenant message — sends an operator who *did* pass a tenant hunting for one
-that is not missing:
+An unsupported tenant shape gets a different message. Check the type of the
+tenant you passed. The error describes its shape without printing the values.
 
 ```
 Cannot encrypt MyApp.Accounts.User.email because the tenant is of a shape
 AshVault.Scopes.AshTenant cannot turn into a stable scope key.
 
-Received: %{org: "acme"}
+Received: a map with keys [:org]
 
 A tenant was present — this is not a missing-tenant error. Accepted shapes are:
 
@@ -107,38 +99,33 @@ configure it as the vault's `:scope`.
 
 ## Why the scope key must be a stable binary
 
-Stringification, not hashing and not `:erlang.term_to_binary/1`. Two reasons, and they
-compound.
+Changing the binary for a tenant affects two things at once.
 
-**The provider.** The scope key names key material and the tombstone. If the key changes
-value for the same logical tenant, the tombstone moves — so the provider sees an unknown
-scope, mints a fresh version 1, and the erased tenant is **back**, writing new rows under
-a new key while the old ones are unreadable.
+* **Provider lookups.** The old tombstone and keys stay under the old scope.
+  The provider may treat the new name as a fresh scope, mint version 1 and
+  accept writes for a tenant you already erased.
+* **Authenticated data.** Even with the same key material, a different scope in
+  the associated data causes `AshVault.Errors.CiphertextIntegrityFailed`.
 
-**The AAD.** The scope key is bound into every ciphertext's authentication tag. If it
-changes, every existing row of that tenant fails with
-`AshVault.Errors.CiphertextIntegrityFailed` — erasure wearing the costume of tampering.
-
-`:erlang.term_to_binary/1` output is explicitly not guaranteed stable across OTP releases,
-so an OTP upgrade would do both at once. AshVault enforces the binary half in exactly one
-place, `AshVault.Vault.Runtime`, right after `resolve!/1` returns:
+Use a stable string representation. The output of `:erlang.term_to_binary/1`
+can change across OTP releases. `AshVault.Vault.Runtime` checks that
+`resolve!/1` returns a binary. A tuple, for example, produces this error.
 
 ```
-MyApp.Scopes.Custom.resolve!/1 returned {:tenant, "acme"}, which is not a binary.
+MyApp.Scopes.Custom.resolve!/1 returned a 2-tuple, which is not a binary.
 
 AshVault scope keys must be binaries: they name key material in the provider and are
 bound into every ciphertext's associated data, so they have to be stable across
 processes, releases and OTP upgrades.
 ```
 
-That is `AshVault.Errors.InvalidScope`. Every built-in provider independently rejects a
-non-binary scope with an `ArgumentError` too, and the shared contract suite asserts all
-three do it identically — a custom scope must not be able to pass tests against one
-provider and behave differently against another.
+The vault reports `AshVault.Errors.InvalidScope`. The built-in providers also
+reject non-binary scopes directly with `ArgumentError`. The shared provider
+tests check both the provider contract and consistent rejection.
 
-Stringification also keeps scope keys *legible*, which matters operationally: an operator
-can map a tenant to its directory (`AshVault.KeyProviders.Local.scope_dir/1`) or its
-transit key name (`AshVault.KeyProviders.OpenBao.key_name/1`) and back.
+For a given scope key, you can find the local directory with
+`AshVault.KeyProviders.Local.scope_dir/1` or the Transit key name with
+`AshVault.KeyProviders.OpenBao.key_name/1`.
 
 ## The scope-agreement rule the verifier enforces
 
@@ -226,19 +213,15 @@ end
 
 ## One tenant key spans every resource
 
-A tenant has **one** key lineage, shared by every encrypted field of every resource in that
-tenant. That is what makes "erase this customer" a single operation rather than a table
-sweep.
+All encrypted fields sharing the same provider keyring and tenant scope use
+the same data key versions. Destroying the scope affects all of them at once.
 
-The AAD still keeps their ciphertexts apart. `users.encrypted_email` and
-`contacts.encrypted_phone` are encrypted with the same key but different associated data,
-so moving one blob into the other's column fails authentication rather than decrypting
-into the wrong field. Same key, different binding.
+Each resource and field has its own associated data. Moving the bytes from
+`users.encrypted_email` to `contacts.encrypted_phone` fails authentication
+even when both values use the same key.
 
-A consequence worth planning for: erasure is per scope, not per row or per table.
-Destroying tenant A's key makes *all* of A's encrypted fields unreadable at once. If your
-retention policy is per-record, the scope has to be per-record — see
-[Writing a scope](../how-to/writing-a-scope.md), and budget one provider key per row.
+If you need per-record erasure, plan for a scope and provider key per record.
+See [Writing a scope](../how-to/writing-a-scope.md).
 
 ## Working with tenants in practice
 

@@ -5,15 +5,13 @@ Date: 2026-09-21
 
 ## Context
 
-AshVault must encrypt Ash resource attributes with a key selected **per request**, from
-runtime facts (Ash tenant, resource, field). The obvious prior art is
-[Cloak](https://hex.pm/packages/cloak) (`cloak 1.1.4`) and `ash_cloak`, which wraps it.
-
-We read the Cloak source before deciding.
+AshVault needs the tenant, resource and field to select a key and authenticate
+each encrypted value. We looked at [Cloak](https://hex.pm/packages/cloak)
+(`cloak 1.1.4`) and its Ash integration, `ash_cloak`.
 
 ## What Cloak's architecture actually is
 
-Cloak's vault is **static, module-level configuration cached in ETS**:
+Cloak caches each vault's configuration in ETS.
 
 - `use Cloak.Vault` generates a GenServer (`deps/cloak/lib/cloak/vault.ex:164-286`).
 - Config comes from `Application.get_env(@otp_app, __MODULE__, [])` merged with
@@ -28,7 +26,7 @@ Cloak's vault is **static, module-level configuration cached in ETS**:
 
 The public API is correspondingly context-free (`vault.ex:223-275`):
 
-```elixir
+```text
 encrypt(plaintext)        encrypt!(plaintext)
 encrypt(plaintext, label) encrypt!(plaintext, label)
 decrypt(ciphertext)       decrypt!(ciphertext)
@@ -52,39 +50,32 @@ into the ciphertext header (`deps/cloak/lib/cloak/tags/encoder.ex`).
 
 ## The decision
 
-**There is no supported extension point in `Cloak.Vault` or `Cloak.Cipher` that accepts
-per-call runtime context.** Not a context argument, not an extra arity, not a process-dictionary
-convention. Threading a tenant id through Cloak requires one of:
+Neither `Cloak.Vault` nor `Cloak.Cipher` accepts context per call. We considered
+two ways to pass the tenant through.
 
-1. one vault process + ETS config row **per tenant** — unbounded processes and ETS tables,
-   with key material resident in ETS for the life of the node, which directly conflicts with
-   AshVault's crypto-erasure requirement (destroyed keys must not survive in a cache); or
-2. overriding the generated functions via `defoverridable` (`vault.ex:284`) to close over
-   external state — reimplementing the vault while keeping its name.
+1. Run a vault per tenant. Each tenant adds a process and an ETS table. We'd also
+   have to evict cached keys on erasure.
+2. Override the generated functions with `defoverridable` (`vault.ex:284`). We'd
+   end up reimplementing the vault to get access to external state.
 
-Both are worse than owning the abstraction. AshVault therefore defines its own
-`AshVault.Vault` behaviour whose every operation takes an `AshVault.Context`
-(resource, field, Ash runtime context), and its own `AshVault.Cipher` behaviour taking
-`(plaintext, key, aad)` explicitly.
+We chose to define `AshVault.Vault` and `AshVault.Cipher`. The vault takes an
+`AshVault.Context` on encrypt and decrypt. It passes the key and associated
+data directly to the cipher.
 
 ## Consequences
 
-- AshVault can bind ciphertext to `scope | resource | field` via AEAD additional
-  authenticated data. Cloak's AES.GCM uses a **fixed literal AAD** `"AES256GCM"`
-  (`deps/cloak/lib/cloak/ciphers/aes_gcm.ex:12`), so ciphertext is freely relocatable
-  between tenants, resources and fields. That relocation is exactly threat #7/#8 of our
-  Definition of Done.
-- AshVault owns its ciphertext envelope (versioned, carrying cipher id **and key version**)
-  rather than Cloak's TLV key tag. Key version is what makes rotation-without-re-encryption
-  and per-scope erasure possible.
-- Keys are fetched from an `AshVault.KeyProvider` per operation, so the authoritative key
-  store lives outside the application and outside the PostgreSQL backup domain. Cloak's keys
-  are config, and config is typically deployed alongside — and restorable with — the app.
-- AshVault does not depend on `cloak` at runtime. (`cloak` and `ash_cloak` are `:dev/:test`-only
-  dependencies used for reference and comparison.)
-- We give up Cloak's ecosystem of ciphers and its `Cloak.Ecto` field types. `ash_cloak`
-  remains the right choice for a single-key, non-multitenant application that wants the
-  smallest possible setup.
+- AshVault binds ciphertext to `scope | resource | field` through AEAD associated
+  data. Cloak's AES.GCM uses the fixed string `"AES256GCM"`
+  (`deps/cloak/lib/cloak/ciphers/aes_gcm.ex:12`), so its tag can't distinguish
+  fields, resources or tenants that share a key.
+- The envelope records the cipher id and key version. Old rows can still use
+  the key that encrypted them after a rotation.
+- The vault fetches keys through `AshVault.KeyProvider`. Keeping that store
+  separate from PostgreSQL backups lets us erase a scope without rewriting
+  the backups.
+- AshVault has no runtime dependency on `cloak`. We give up its ciphers and
+  `Cloak.Ecto` field types. For a single-key application that doesn't need
+  tenant isolation, `ash_cloak` is still a simpler setup.
 
 ## Reusable concepts we did take from `ash_cloak`
 
@@ -94,6 +85,3 @@ Both are worse than owning the abstraction. AshVault therefore defines its own
   type information across the crypto boundary instead of serializing raw structs.
 - Exposing the decrypted value as an Ash calculation so field policies and loading behave
   normally.
-
-What we did **not** take is its value-only `vault.encrypt!(value)` call shape, which is a
-direct consequence of Cloak's API above.

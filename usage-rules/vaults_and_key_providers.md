@@ -1,10 +1,9 @@
 # Vaults and key providers
 
-## The one rule that matters
+## Keep keys outside database backups
 
-**The key store must be a different system from the database**, and must not be in the
-database's backup, snapshot or volume. If one restore brings back both keys and ciphertext,
-crypto-erasure is defeated.
+Store keys on a separate system or volume. A backup or snapshot that restores
+both ciphertext and keys can undo erasure.
 
 ## Defining a vault
 
@@ -25,8 +24,7 @@ end
 | `:otp_app` | the app the vault is compiled into |
 | `:cache` | `false` |
 
-Defaults are right for almost everyone. One vault per application; resources point at it with
-`vault MyApp.Vault`.
+Resources that share a provider and settings can use the same `vault MyApp.Vault`.
 
 ## Providers
 
@@ -40,14 +38,15 @@ Defaults are right for almost everyone. One vault per application; resources poi
 
 ## Start and set up the provider
 
-Do not hand-write `case` per provider; the vault answers for its provider.
+Call `setup/0` during deployment. At startup, let the vault supply the children
+its provider needs.
 
 ```elixir
+# Deployment or release command
+:ok = MyApp.Vault.setup()
+
 # application.ex
 children = [MyApp.Repo] ++ MyApp.Vault.child_specs()
-
-# deploy step / release command (idempotent; never on every boot)
-:ok = MyApp.Vault.setup()
 ```
 
 - `Local` refuses to start without an initialised root (`mix ash_vault.local.init <dir>`

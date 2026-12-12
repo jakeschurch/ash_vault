@@ -1,7 +1,7 @@
 # Searchable fields
 
-Encrypted fields cannot be filtered, sorted or prefix-matched. The only supported lookup is
-**equality**, by opting a field in:
+Enable `searchable?` to find an encrypted value by equality. You still can't
+sort the field, match prefixes or filter the decrypted calculation directly.
 
 ```elixir
 ash_vault do

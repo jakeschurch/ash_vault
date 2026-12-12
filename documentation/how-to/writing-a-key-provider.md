@@ -1,22 +1,22 @@
 # Writing a key provider
 
-A key provider is the authoritative store of key material. It is the component that makes
-crypto-erasure real, because it is the one thing that is deliberately *not* in your
-database backup. Getting it wrong is how erasure becomes silent data loss.
+A key provider creates, stores, rotates and destroys keys for each scope.
+Keep its storage separate from the application database. Restoring a database
+backup must never restore a destroyed key.
 
-Read this whole page before writing one, then run the shared contract suite
-(`test/support/key_provider_cases.ex`) against your implementation.
+Run the shared contract suite in `test/support/key_provider_cases.ex` against
+your implementation.
 
 ## The contract
 
 ```elixir
 @type scope :: term()          # always a binary in practice — see below
 @type version :: non_neg_integer()
-@type key_info :: %{version: version(), key: binary(), created_at: DateTime.t()}
+@type key_info :: %{version: version(), key: AshVault.Key.t(), created_at: DateTime.t()}
 
 @callback current_key(scope()) :: {:ok, key_info()} | {:error, term()}
 @callback get_key(scope(), version()) ::
-            {:ok, binary()} | {:error, :not_found} | {:error, :destroyed} | {:error, term()}
+            {:ok, AshVault.Key.t()} | {:error, :not_found} | {:error, :destroyed} | {:error, term()}
 @callback rotate(scope()) :: {:ok, version()} | {:error, term()}
 @callback destroy(scope()) :: :ok | {:error, term()}
 @callback key_bytes() :: pos_integer()      # optional, defaults to 32
@@ -24,110 +24,85 @@ Read this whole page before writing one, then run the shared contract suite
 @callback setup() :: :ok | {:error, term()}               # optional, default: :ok
 ```
 
-Semantics every implementation must honour:
+* `current_key/1` creates version 1 on first use. `rotate/1` on an unused
+  scope also creates version 1 and returns `{:ok, 1}`.
+* `get_key/2` fetches a specific version. Keep older versions available after
+  rotation so you can still decrypt existing rows.
+* `destroy/1` records a permanent tombstone and destroys every key for that
+  scope. Even if there were no keys, record the tombstone and return `:ok`.
+* Reject non-binary scopes with `ArgumentError`.
+* `AshVault.KeyProvider.key_bytes/1` defaults to 32 if you omit `key_bytes/0`.
 
-* `current_key/1` **mints** the scope's key material on first use, at version 1. Callers
-  never create a scope's key explicitly — there is no `create_key/1`.
-* `get_key/2` returns historical versions. Rotation retains them; that is what lets old
-  ciphertext keep decrypting.
-* `rotate/1` on a scope that has never been used mints version 1 and returns `{:ok, 1}`.
-* `destroy/1` is a **tombstone**, not a delete. See below.
-* `destroy/1` on a scope that never had a key still records the tombstone and returns
-  `:ok`.
-* Scopes are binaries. Reject anything else with an `ArgumentError`.
-* `key_bytes/0` is optional; `AshVault.KeyProvider.key_bytes/1` falls back to 32.
-* `child_spec/1` and `setup/0` are optional, and exist so a host application does not
-  have to `case` over provider modules to know what yours needs. See below.
-
-Error terms are mapped onto AshVault errors in exactly one place,
-`AshVault.Vault.Runtime`:
+`AshVault.Vault.Runtime` maps provider errors to the following exceptions.
 
 | Your return | What the caller sees |
 |---|---|
 | `{:error, :destroyed}` | `AshVault.Errors.KeyDestroyed` |
 | `{:error, :not_found}` | `AshVault.Errors.KeyNotFound` |
-| `{:error, anything_else}` | `AshVault.Errors.ProviderUnavailable` (retryable) |
-
-So the three-way distinction is entirely in your hands.
+| `{:error, %AshVault.Errors.ProviderForbidden{}}` | `AshVault.Errors.ProviderForbidden` |
+| `{:error, anything_else}` | `AshVault.Errors.ProviderUnavailable` |
 
 ## Starting up, and being set up
 
-Providers differ in what they need before they can serve a key, and a host application
-should not have to know which. Two optional callbacks carry that:
+Two optional callbacks let the host app use the same setup code for each provider.
 
-* **`child_spec/1`** — define it if your provider owns a process. You get it for free from
-  `use GenServer` or `use Agent`; `AshVault.KeyProviders.Local` and
-  `AshVault.KeyProviders.Memory` do exactly that. Omit it if you are stateless, as
-  `AshVault.KeyProviders.OpenBao` is.
-* **`setup/0`** — define it if there is a one-shot, privileged operator step: creating a
-  key root, mounting a secrets engine, provisioning a policy. It must be **idempotent**,
-  and it must not be something a supervisor does: `setup/0` is for a deploy step, a
-  release command, or a `mix` task.
+* **`child_spec/1`** adds a process to the supervision tree. `use GenServer`
+  and `use Agent` provide it for you. Stateless providers such as
+  `AshVault.KeyProviders.OpenBao` can omit it.
+* **`setup/0`** handles one-time work such as creating a key directory or
+  mounting a secrets engine. Make setup idempotent and run it from a deploy
+  step, release command or Mix task. Don't run it on every supervisor start.
 
-A host then writes one line each, through the vault, which also knows about the
-`AshVault.KeyProviders.Cached` wrapper when one is in play:
+Call both through the vault so it can account for any `AshVault.KeyProviders.Cached`
+wrapper.
 
 ```elixir
 children = [MyApp.Repo] ++ MyApp.Vault.child_specs()
 :ok = MyApp.Vault.setup()
 ```
 
-Both are optional: a provider that defines neither contributes no children and returns
-`:ok` from setup, so an existing third-party provider keeps working untouched.
+A provider that omits both contributes no children and returns `:ok` from setup.
 
 ## Reading your configuration
 
-Read it through `AshVault.KeyProvider.config/1`, not `Application.get_env/3`:
+Read your settings with `AshVault.KeyProvider.config/1`.
 
 ```elixir
 defp config, do: AshVault.KeyProvider.config(__MODULE__)
 ```
 
-That resolves `config :ash_vault, MyProvider, ...` as a base and merges the host
-application's own `config :my_app, MyProvider, ...` over it, key by key. Hosts strongly
-prefer the latter — configuration under someone else's OTP app name surprises anyone
-running `Application.get_env(:my_app, ...)` — and going through the helper is what makes
-it available to your provider too.
+`config :ash_vault, MyProvider, ...` supplies the defaults.
+`config :my_app, MyProvider, ...` overrides them one key at a time.
 
 ## Failure modes that matter
 
-These are not hypotheticals. Every one of them was a real finding against AshVault's own
-providers, and each has a named case in the contract suite.
-
 ### 1. Tombstones must fail closed
 
-Deleting key material leaves the scope *absent*, and absent looks exactly like
-never-used. A `current_key/1` that cannot positively determine "no tombstone" and mints a
-fresh version 1 anyway has resurrected an erased tenant. That tenant then writes new rows
-under the new key while every pre-existing row is unreadable — and nothing anywhere
-records that an erasure was ever attempted.
+After you delete a scope's keys, only the tombstone distinguishes it from
+an unused scope. If `current_key/1` creates another version 1, new writes
+will succeed while old rows remain unreadable.
 
-So: a tombstone read that **cannot complete** is never answered with "not destroyed".
+**Only create a key when you can confirm the tombstone is absent.** If you
+can't tell, return `ProviderUnavailable`.
 
-* `AshVault.KeyProviders.Local` uses `File.stat/1`, not `File.exists?/1`. `File.exists?/1`
-  returns `false` for *any* failure — `:eacces` on a mode-000 parent, `:eio` on a failing
-  disk, `:estale` on NFS, `:eloop`. Only a positive `:enoent` counts as absence; anything
-  else is `ProviderUnavailable`.
-* `AshVault.KeyProviders.OpenBao` demands a **positive identification of the response
-  body** in both directions: `200` counts as destroyed only when the body is a map with a
-  map at `"data"`; `404` counts as absent only when the body is a map with an `"errors"`
-  key whose list is empty. An HTML error page from an ingress mid-reload is
-  `ProviderUnavailable`, not "not destroyed" — and not "destroyed" either.
+* `AshVault.KeyProviders.Local` uses `File.stat/1` because `File.exists?/1` returns
+  `false` for any failure. Only `:enoent` counts as absence. Permission errors,
+  I/O errors and other failures become `ProviderUnavailable`.
+* `AshVault.KeyProviders.OpenBao` checks the body as well as the HTTP
+  status. A `200` with a map at `"data"` means destroyed. A `404` with
+  `"data"` is a soft-deleted tombstone and also counts as destroyed.
+  Only a `404` with an empty `"errors"` list and no `"data"` confirms
+  absence. An HTML response from a proxy means `ProviderUnavailable`.
 
-Related: **never auto-provision the store that holds your tombstones on a read path.** A
-freshly created, empty tombstone store reads as "nothing was ever destroyed" for every
-scope you have. That is fail-open by construction. Provisioning belongs in explicit
-operator setup (`AshVault.KeyProviders.OpenBao.setup/0`,
-`mix ash_vault.local.init`). Creating the store in order to *write* a tombstone is
-defensible — it cannot lose an erasure.
+**Never provision the tombstone store on a read.** An empty replacement
+makes every erased scope look unused. Run `AshVault.KeyProviders.OpenBao.setup/0`
+or `mix ash_vault.local.init` as an explicit operator step. OpenBao can
+provision a missing mount when writing a tombstone.
 
-And: **never create your own key root.** If your key store is a directory on its own
-volume (which is what you should be telling operators to do) and that volume fails to
-mount, a `File.mkdir_p!/1` in `init/1` builds an empty store on the underlying
-filesystem, reports itself healthy, and resurrects every tenant you ever erased. No
-attacker needed — a reordered systemd unit is enough. `Local` requires an
-operator-created `.ash_vault_root` sentinel and refuses to start without it, with this
-message:
+For a filesystem store, check the mount before starting. If the volume
+is missing, `File.mkdir_p!/1` in `init/1` would create an empty store on
+the underlying filesystem. `Local` checks for the operator-created
+`.ash_vault_root` marker and refuses to start without it.
 
 ```
 AshVault.KeyProviders.Local key root /srv/keys exists but holds no .ash_vault_root
@@ -141,49 +116,37 @@ tenant that was ever crypto-erased.
 
 ### 2. Ordering: tombstone first, then shred
 
-If you shred key material and *then* write the tombstone, the window between the two — an
-ENOSPC, an EACCES, a read-only remount, a process crash — leaves the scope with no keys
-**and** no tombstone. The next `current_key/1` mints a fresh version 1; existing rows say
-`key_version: 1`, so `get_key/2` hands back the *new* v1 key, the tag check fails, and the
-caller is told `AshVault.Errors.CiphertextIntegrityFailed` — erasure wearing the costume of
-tampering.
+Write the tombstone before deleting any keys. If a crash interrupts
+deletion, the provider will still refuse to serve the keys. Record
+`shredded_at` when cleanup finishes so operators can spot an interrupted
+deletion.
 
-Tombstone-first fails safe: the worst case is a scope marked destroyed whose key files
-linger, and the provider refuses to serve them anyway. Optionally rewrite the tombstone
-with a `shredded_at` once the shred completes, so an interrupted destroy is visible to an
-operator.
+If you delete the keys first and the tombstone write fails, the next
+`current_key/1` can create a different version 1. Old rows still refer
+to version 1, so reads would fail with `AshVault.Errors.CiphertextIntegrityFailed`.
 
 ### 3. `:destroyed` must never be conflated with `:not_found` or an outage
 
-Three distinct answers, three distinct causes, three distinct operator responses:
+* Return `:destroyed` only when the tombstone confirms erasure.
+* Return `:not_found` for a missing version in a scope with no tombstone.
+  Check for a wrong scope or missing key file.
+* Report corrupt metadata and outages as `ProviderUnavailable`. An OpenBao
+  key request refused with HTTP 403 returns `ProviderForbidden`. Check the
+  policy, credentials and address before retrying.
 
-* `:destroyed` — deliberate erasure. Close the ticket; the data is gone by design.
-* `:not_found` — the provider has no such key *and no tombstone*. Corruption, a wrong
-  scope key, a key file deleted by hand. Investigate.
-* anything else — an outage. Page someone, then retry.
+Don't infer success from a message containing "not found". A proxy or a
+policy denial can return the same text. If deletion is uncertain, confirm
+that the key is absent before returning `:ok`. Keep the tombstone in place
+on failure.
 
-Concretely, this means:
-
-* corrupt or truncated metadata → `ProviderUnavailable`, **never** `:destroyed`;
-* metadata that references a version whose key material is missing → `:not_found`, never
-  `:destroyed`;
-* a wrong or expired credential (OpenBao answers `403 permission denied` on every
-  endpoint) → `ProviderUnavailable`, never `:destroyed`;
-* never infer "there was nothing to delete" from an *error message*. AshVault's OpenBao
-  provider once matched the bare substring `"not found"` — which also appears in policy
-  denials and proxy-surfaced 400s — and so reported `destroy/1` as `:ok` without ever
-  issuing the delete. It now re-reads the key and requires a **positive absence** before
-  writing the tombstone; if the key is still there, `destroy/1` returns `{:error, _}`.
-
-Validate `version` too. It is public API: a caller passing `"../../../etc/ssl/private/x"`
-must get `{:error, :not_found}`, not a file read. Guard with
-`is_integer(version) and version > 0`.
+Validate `version` before using it in a path. Guard with
+`is_integer(version) and version > 0` and return `{:error, :not_found}`
+for invalid input.
 
 ### 4. `created_at` must never be fabricated
 
-Returning `DateTime.utc_now()` when the real creation time is unavailable produces a key
-that is never older than any `max_age`, so age-based rotation silently never fires and
-nothing logs a reason. Return `{:error, ...}` instead:
+If `created_at` is missing, substituting `DateTime.utc_now()` makes the key
+look new on every read. Age-based rotation would never fire. Return an error.
 
 ```elixir
 {:error, %AshVault.Errors.ProviderUnavailable{reason: :malformed_key_metadata}}
@@ -194,12 +157,11 @@ across a `rotate/1`.
 
 ### 5. Key size
 
-Hand back exactly the bytes you claim. A truncated key file, a `key_bytes: 16` in config,
-an OpenBao `key_type: "aes128-gcm96"` under a 256-bit cipher — all of them used to reach
-the cipher unchecked and be reported as *tampering* on decrypt and as a *retryable
-outage* on encrypt. Reject a key of the wrong size as `ProviderUnavailable` rather than
-passing short bytes on; `AshVault.Vault.Runtime` raises
-`AshVault.Errors.KeySizeMismatch` when it sees one anyway, which is at least the truth.
+Return exactly the number of bytes you advertise. Reject a truncated key
+file as `ProviderUnavailable` before it reaches the cipher. If a provider
+and cipher disagree about key size, `AshVault.Vault.Runtime` raises
+`AshVault.Errors.KeySizeMismatch`. Check `key_bytes:` and the provider's
+key type.
 
 ### 6. Key material must not reach a log
 
@@ -216,9 +178,9 @@ end
 
 ## A worked example
 
-A provider backed by a table in an *external* database — enough to show every rule. Note
-that if you put this table in the same database as your encrypted rows, you have
-defeated the entire point: a restore brings back both.
+This example uses a separate PostgreSQL database for keys. Keep its backups
+separate too. The example shows the callback structure. Your storage layer
+must also coordinate concurrent operations on the same scope.
 
 ```elixir
 defmodule MyApp.KeyProviders.Sql do
@@ -260,8 +222,7 @@ defmodule MyApp.KeyProviders.Sql do
     with :absent <- tombstone(scope) do
       case fetch(scope, version) do
         {:ok, nil} -> {:error, :not_found}
-        # A key of the wrong size is a corrupt store, not tampering. Never hand
-        # short bytes to the cipher.
+        # Report a truncated key before the cipher tries to authenticate a value.
         {:ok, %{key: key}} when byte_size(key) != @key_bytes ->
           {:error, unavailable({:bad_key_size, byte_size(key)})}
 
@@ -295,23 +256,19 @@ defmodule MyApp.KeyProviders.Sql do
 
   @impl AshVault.KeyProvider
   def destroy(scope) when is_binary(scope) do
-    # Tombstone FIRST. A crash after the delete but before the tombstone would leave
-    # the scope with no keys and no record, and the next current_key/1 would mint a
-    # fresh v1 — silent, undetectable data loss reported as CiphertextIntegrityFailed.
+    # Record erasure first so a crash can't let current_key/1 mint another version 1.
     with :ok <- write_tombstone(scope),
          :ok <- delete_keys(scope),
          :destroyed <- tombstone(scope) do
       :ok
     else
       {:error, reason} -> {:error, unavailable(reason)}
-      # The tombstone did not read back as destroyed: do not claim an erasure.
       other -> {:error, unavailable({:tombstone_unconfirmed, other})}
     end
   end
 
   def destroy(scope), do: raise_non_binary(scope)
 
-  # Fails closed: only a positive absence counts as "not destroyed".
   defp tombstone(scope) do
     case query_tombstone(scope) do
       {:ok, nil} -> :absent
@@ -335,17 +292,18 @@ defmodule MyApp.KeyProviders.Sql do
 
   defp raise_non_binary(scope) do
     raise ArgumentError,
-          "#{inspect(__MODULE__)} scopes must be binaries, got: #{inspect(scope)}"
+          "#{inspect(__MODULE__)} scopes must be binaries, got: #{AshVault.Scope.describe(scope)}"
   end
 end
 ```
 
-`insert/4`, `latest/1`, `fetch/2`, `delete_keys/1`, `query_tombstone/1` and
-`write_tombstone/1` are yours; each returns `{:ok, row_or_nil}`, `:ok` or
-`{:error, reason}`. Note what the shape buys you: every database failure becomes
-`ProviderUnavailable`, and nothing anywhere can turn one into `:destroyed` or `:not_found`.
+Implement `insert/4`, `latest/1`, `fetch/2`, `delete_keys/1`,
+`query_tombstone/1` and `write_tombstone/1` in your storage layer.
+Return `{:ok, row_or_nil}`, `:ok` or `{:error, reason}` as appropriate.
+Preserve the distinction between a successful query with no rows and a
+failed query.
 
-Then point a vault at it:
+Configure the vault to use your provider.
 
 ```elixir
 defmodule MyApp.Vault do
@@ -452,11 +410,9 @@ The cases, and the rule each one pins down:
 The `:mac` cases run by default; pass `mac: false` to the `use` for a provider that
 serves only `:data`.
 
-Add your own tests for whatever your backing store can do that these cannot express —
-`Local`, for example, additionally asserts that keys and tombstones survive a provider
-restart, that a corrupt `meta.json` is `ProviderUnavailable` rather than `:destroyed`, and
-that making the root unwritable mid-destroy does **not** let the next `current_key/1`
-return `{:ok, %{version: 1}}`.
+Add tests specific to your store. For example, `Local` checks that keys and
+tombstones survive a restart, corrupt `meta.json` returns `ProviderUnavailable`
+and an interrupted destroy can't lead to a fresh version 1.
 
 ## Related
 

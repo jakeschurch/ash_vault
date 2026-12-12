@@ -1,13 +1,11 @@
 # Getting started
 
-Zero to an encrypted attribute, ending with you looking at the ciphertext in your own
-database.
+You'll encrypt a user's email, read it back through Ash and inspect the
+bytes in PostgreSQL. Then you'll erase the tenant's keys and try the same
+read again.
 
-By the end you will have: a key provider running, a vault, a resource with an encrypted
-`:email`, a row you can read back as plaintext through Ash, and a `psql` query proving the
-column holds an AshVault envelope and no trace of the email address.
-
-Assumed: an existing Phoenix or Elixir app with Ash and `ash_postgres` already working.
+Use a development app with Ash and `ash_postgres` already configured. Create
+a fresh tenant for the example. The last step permanently destroys its keys.
 
 ## 1. Add the dependency
 
@@ -15,8 +13,8 @@ Assumed: an existing Phoenix or Elixir app with Ash and `ash_postgres` already w
 # mix.exs
 def deps do
   [
-    {:ash, "~> 3.0"},
-    {:ash_postgres, "~> 2.0"},
+    {:ash, "~> 3.37 and >= 3.37.2"},
+    {:ash_postgres, "~> 2.15 and >= 2.15.2"},
     {:ash_vault, "~> 0.3.1"}
   ]
 end
@@ -26,33 +24,30 @@ end
 mix deps.get
 ```
 
-Add AshVault to your formatter so the DSL formats correctly:
+Add `:ash_vault` to your formatter's `import_deps` so it recognises the DSL.
 
 ```elixir
 # .formatter.exs
 [
-  import_deps: [:ash, :ash_postgres, :ash_vault],
-  ...
+  import_deps: [:ash, :ash_postgres, :ash_vault]
 ]
 ```
 
 ## 2. Pick a key provider
 
-This is the one decision that matters, and the whole guarantee rests on it: **the key
-store must be a different system from the database**, so that restoring a database backup
-cannot restore the keys.
+**Keep the key store separate from the database.** Restoring a database
+backup must never restore the keys that decrypt it.
 
 | Provider | Use it for |
 |---|---|
 | `AshVault.KeyProviders.Memory` | tests only — keys die with the process |
 | `AshVault.KeyProviders.Local` | single-node deployments, homelab, dev with persistence |
-| `AshVault.KeyProviders.OpenBao` | production, multi-node |
+| `AshVault.KeyProviders.OpenBao` | multiple nodes, with keys exported to the application |
+| `AshVault.KeyProviders.OpenBaoTransit` | multiple nodes, with encryption and decryption in OpenBao |
 
-We will use `Local`: it persists across restarts (so your data survives an `iex` restart,
-which `Memory` would not), it needs no extra infrastructure, and it makes the "keys live
-somewhere else" requirement concrete — it is a directory you can point at.
-
-Create the key root. This is an explicit, one-time operator step:
+We'll use `Local`. It stores keys on disk, so you can restart IEx and still
+read your data. Add `priv/ash_vault_keys/` to `.gitignore`, then initialise
+the key directory once.
 
 ```
 mix ash_vault.local.init priv/ash_vault_keys
@@ -69,12 +64,12 @@ database backup job. See the AshVault.KeyProviders.Local moduledoc.
 
 > #### `priv/` is fine for development and wrong for production {: .warning}
 >
-> In production the key root belongs on its own volume, excluded from the database backup
-> job — `/var/lib/my_app/ash_vault_keys`, say. If the keys and the database ever land in
-> the same tarball, crypto-erasure is defeated. Add `priv/ash_vault_keys/` to your
-> `.gitignore` now, before you forget.
+> In production, put the key root on its own volume, for example
+> `/var/lib/my_app/ash_vault_keys`. Exclude it from the database backup
+> job. Restoring both the data and the keys would undo erasure.
 
-Configure it and start it:
+Configure the root under your OTP app and add the vault's children to
+your supervision tree. You'll define `MyApp.Vault` in the next step.
 
 ```elixir
 # config/runtime.exs — under your own OTP application, not AshVault's
@@ -92,30 +87,29 @@ def start(_type, _args) do
 end
 ```
 
-`MyApp.Vault.child_specs/0` answers for whichever provider the vault was built with, so
-this line does not change when you move from `Local` to `OpenBao` — `Local` is a
-`GenServer` and contributes itself, `OpenBao` is stateless HTTP and contributes nothing.
+`MyApp.Vault.child_specs/0` adds the `Local` GenServer. If you switch to
+`OpenBao`, you can keep the same supervision tree. The provider doesn't
+need its own child.
 
-The provider also needs a one-time **operator** step, which is deliberately not something
-a supervisor does on every boot. One line again, for any provider:
+You already initialised the key directory with the Mix task. For deployments,
+you can use `setup/0` instead. Run it once before starting the supervisor.
 
 ```elixir
 # a deploy step, a release command, or a `mix my_app.setup` task
 :ok = MyApp.Vault.setup()
 ```
 
-For `AshVault.KeyProviders.Local` that creates the key root and its `.ash_vault_root`
-sentinel; for `AshVault.KeyProviders.OpenBao` it mounts the KV-v2 engine that holds
-tombstones; for `AshVault.KeyProviders.Memory` it does nothing and returns `:ok`.
+For `Local`, `setup/0` creates the configured key directory and a marker file
+called `.ash_vault_root`. If either is missing at startup, `Local` refuses to
+start. Otherwise a failed mount could look like an empty key store.
 
-`AshVault.KeyProviders.Local` never creates its own key root as a side effect of starting;
-if the directory or its `.ash_vault_root` sentinel is missing it refuses to start, which is
-what stops an unmounted key volume from looking like a pristine, empty key store.
+For `OpenBao`, `setup/0` mounts the KV-v2 engine that holds tombstones.
+For `Memory`, it returns `:ok` without doing any work.
 
 ## 3. Define a vault
 
-A vault bundles the key provider with a cipher, an envelope format, a scope and a rotation
-policy. Only the provider is required:
+The vault selects the provider, cipher, envelope format, scope and rotation
+policy. For this example you only need to specify the provider.
 
 ```elixir
 # lib/my_app/vault.ex
@@ -126,7 +120,7 @@ end
 
 The defaults are `AshVault.Ciphers.AES.GCM`, `AshVault.Envelope.V1`,
 `AshVault.Scopes.AshTenant` and `AshVault.RotationPolicies.Manual` — AES-256-GCM,
-per-tenant keys, rotate only when asked. That is the right starting point.
+per-tenant keys and manual rotation.
 
 ## 4. Add `ash_vault` to a resource
 
@@ -175,21 +169,17 @@ defmodule MyApp.Accounts.User do
 end
 ```
 
-Four things to notice:
-
-* **`encrypt :email` replaces the attribute.** At compile time the `:email` attribute is
-  *removed* and replaced by a private `encrypted_email` `:binary` attribute plus an
-  `:email` calculation that decrypts. There is no plaintext column, so no data layer can
-  write one. You still declare `attribute :email, :string` — that declaration is what
-  tells AshVault the type, the constraints and the nullability to preserve.
-* **`decrypt_by_default [:email]`** loads the decrypt calculation automatically. Without
-  it you load `:email` explicitly, like any other calculation.
-* **The default scope is the Ash tenant**, so this resource needs multitenancy — here,
-  attribute multitenancy on `org_id`. Every read and write must pass a tenant. (If you are
-  not multitenant, see the note at the end.)
-* **`require_atomic? false` is not required** — `AshVault.Changes.Encrypt` implements
-  `atomic/3` and both paths scrub the plaintext from the changeset. It is here because
-  most resources have other non-atomic changes; drop it if yours does not.
+* `encrypt :email` takes the type, constraints and nullability from the
+  `:email` attribute. At compile time AshVault replaces that attribute with a
+  private `:binary` attribute called `encrypted_email` and an `:email`
+  calculation that decrypts it.
+* `decrypt_by_default [:email]` loads the calculation for you. You can also
+  load it explicitly, like any other Ash calculation.
+* The default scope is the Ash tenant. Here, `org_id` identifies the tenant.
+  Pass it on every read and write.
+* You can drop `require_atomic? false` if your other changes support atomic
+  updates. `AshVault.Changes.Encrypt` scrubs plaintext from the changeset on
+  both paths.
 
 ## 5. Generate and run the migration
 
@@ -198,9 +188,8 @@ mix ash.codegen add_encrypted_users
 mix ash.migrate
 ```
 
-The generated migration creates `encrypted_email bytea` and no `email` column — the
-attribute is gone by the time codegen sees the resource. Schema migrations like this need
-no keys at all.
+Check the generated migration. You should see an `encrypted_email bytea`
+column and no `email` column. Generating the schema doesn't require any keys.
 
 ## 6. Write and read
 
@@ -222,10 +211,8 @@ user.email
 #=> "ada@example.com"
 ```
 
-The key was minted on that first write — version 1, created by `current_key/1`, with no
-explicit setup step.
-
-Read it back:
+On the first write, `current_key/1` creates version 1 of the tenant's key.
+Read the row back with the same tenant.
 
 ```elixir
 [found] = Ash.read!(MyApp.Accounts.User, tenant: org_id)
@@ -234,7 +221,7 @@ found.email
 #=> "ada@example.com"
 ```
 
-`decrypt_by_default` loaded the calculation. Without it:
+If you left out `decrypt_by_default`, load `:email` explicitly.
 
 ```elixir
 MyApp.Accounts.User
@@ -244,7 +231,8 @@ MyApp.Accounts.User
 
 ## 7. Verify the column holds ciphertext
 
-This is the step that matters. Look at the raw bytes:
+In the same IEx session, query PostgreSQL directly. This example assumes the
+row you just wrote is the only one in `users`.
 
 ```elixir
 %{rows: [[blob]]} = MyApp.Repo.query!("SELECT encrypted_email FROM users LIMIT 1")
@@ -260,7 +248,7 @@ String.contains?(blob, "example.com")
 #=> false
 ```
 
-There is no plaintext column at all:
+Check that the table has no plaintext `email` column.
 
 ```elixir
 MyApp.Repo.query!("""
@@ -270,8 +258,7 @@ WHERE table_name = 'users' AND column_name = 'email'
 #=> []
 ```
 
-Decode the envelope to see what it actually carries — everything needed to decrypt except
-the key itself:
+Decode the envelope to inspect the cipher and key version.
 
 ```elixir
 AshVault.Envelope.decode(blob)
@@ -286,33 +273,38 @@ AshVault.Envelope.decode(blob)
 #=>  }}
 ```
 
-That `key_version: 1` is what makes rotation cheap: rotate the tenant's key and this row
-keeps decrypting with version 1 while new writes use version 2.
+If you rotate the tenant's key now, new writes use version 2. This row
+still decrypts with version 1.
 
-And the key material is where you put it, not in the database:
-
-```
-$ ls priv/ash_vault_keys/
-.ash_vault_root  <base64-of-the-tenant-id>
-
-$ ls priv/ash_vault_keys/<base64-of-the-tenant-id>/
-meta.json  v1.key
-```
+Find the tenant's key directory in IEx. The directory name is the tenant id
+encoded with URL-safe Base64.
 
 ```elixir
 AshVault.KeyProviders.Local.scope_dir(org_id)
 #=> the directory name for that tenant
 ```
 
+In your shell, replace `<scope_dir>` with that name. Use `ls -A` to see the
+hidden marker file.
+
+```
+$ ls -A priv/ash_vault_keys/
+.ash_vault_root  <scope_dir>
+
+$ ls "priv/ash_vault_keys/<scope_dir>/"
+meta.json  v1.key
+```
+
 ## 8. See what erasure does
 
-The reason for all of this. Destroy the tenant's keys:
+Only run this on the fresh tenant you created above. It destroys **all** of
+that tenant's keys in this vault, including any older versions.
 
 ```elixir
 :ok = AshVault.destroy_keys!(MyApp.Vault, org_id)
 ```
 
-Now read:
+Try the same read again.
 
 ```elixir
 Ash.read(MyApp.Accounts.User, tenant: org_id)
@@ -325,20 +317,21 @@ Encryption key for scope "<org_id>" (version 1) has been destroyed.
 This data was cryptographically erased and cannot be recovered.
 ```
 
-The row is still there. Its bytes are unchanged. Every backup you have taken still contains
-it — and none of them can be read. That is the whole library.
+The row hasn't changed. Its ciphertext is now unreadable, including copies
+in database backups, provided no copies of the keys survive.
 
-Note what the error is **not**: it is not `CiphertextIntegrityFailed` (which would mean
-tampering) and not `ProviderUnavailable` (which would mean retry). Destruction is checked
-before any decryption is attempted, and the provider records a tombstone so the tenant can
-never be silently re-minted — even if someone restores an old key directory over the top,
-the tombstone sits beside the scope directory rather than inside it.
+`Local` records a tombstone beside the scope directory. It checks that
+tombstone before decryption and refuses to create another key for the same
+scope. Restoring just the old scope directory won't remove the tombstone.
+Restoring an entire key store can undo erasure.
 
-In production this is a mix task with real guardrails — it makes you type the scope back,
-and `--yes` does not skip that:
+You can also destroy the keys with a Mix task. Pass the resource and
+replace `<org_id>` with the tenant id. For an active scope the task asks
+you to type the scope back, even with `--yes`. If you already ran the
+IEx example, it reports that the scope was destroyed.
 
 ```
-mix ash_vault.destroy_keys MyApp.Accounts.Organization --tenant <org_id>
+mix ash_vault.destroy_keys MyApp.Accounts.User --tenant "<org_id>"
 ```
 
 ## Where to go next
@@ -349,9 +342,8 @@ mix ash_vault.destroy_keys MyApp.Accounts.Organization --tenant <org_id>
   becomes a key, and the scope-agreement rule the verifier enforces
 * [Crypto-erasure](../topics/crypto-erasure.md) — the guarantee in detail, plus the
   operational checklist to run through before you rely on it
-* [Threat model](../topics/threat-model.md) — read the non-goals before you promise anyone
-  anything
-* [Operations](../topics/operations.md) — provider setup, backups, and every error
+* [Threat model](../topics/threat-model.md) — what erasure covers and where it stops
+* [Operations](../topics/operations.md) — provider setup, backups and error handling
 * [Migrating from plaintext](../topics/migrating-from-plaintext.md) — if the column already
   has data in it
 
@@ -380,8 +372,8 @@ One key lineage for the whole application, so rotation and erasure are applicati
 `filterable?: false, sortable?: false`, because randomized AEAD ciphertext supports
 neither. See [Searchable fields](../topics/searchable-fields.md).
 
-**Every read and write needs a tenant**, including background jobs and mix tasks. Without
-one you get `AshVault.Errors.MissingScope`:
+**Tenant-scoped reads and writes need a tenant.** Pass it in background
+jobs and Mix tasks too. Otherwise you'll get `AshVault.Errors.MissingScope`.
 
 ```
 Cannot encrypt MyApp.Accounts.User.email because no Ash tenant was present.
@@ -390,6 +382,6 @@ This resource uses tenant-scoped encryption.
 Pass a tenant when executing the Ash action or configure another AshVault scope.
 ```
 
-**Do not lose the key directory.** In this tutorial it is under `priv/`, which means a
-`git clean -xfd` destroys every encrypted value you have written. That is the correct
-behaviour — it is just cheaper to learn here than in production.
+**Keep the key directory safe.** Running `git clean -xfd` in this app can
+delete the ignored directory under `priv/`. Without those keys you won't be
+able to read the encrypted values again.

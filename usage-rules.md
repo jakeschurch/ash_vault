@@ -1,9 +1,8 @@
 # Rules for working with AshVault
 
-AshVault encrypts Ash resource attributes at rest, with one key per scope (normally one
-per Ash tenant). Destroying a scope's keys makes all of its ciphertext permanently
-unreadable, including in every database backup, because the keys never lived in the
-database. Read this file in full before touching an encrypted resource.
+AshVault encrypts attributes under the tenant's keys by default. Keep those keys
+outside database backups so a restore can't undo erasure. Read the rules below
+before changing an encrypted resource.
 
 ## Setup
 
@@ -12,16 +11,18 @@ earlier releases have tenant-isolation vulnerabilities. Keep the application's
 lockfile current and run `mix hex.audit` after dependency updates.
 
 ```elixir
-# 1. A vault: the key provider plus defaults (AES-256-GCM, tenant scope, manual rotation).
+# The vault defaults to AES-256-GCM, tenant scope and manual rotation.
 defmodule MyApp.Vault do
   use AshVault.Vault, key_provider: AshVault.KeyProviders.Local
 end
 
-# 2. Start the provider and run its one-time setup (see usage-rules/vaults_and_key_providers.md).
-children = [MyApp.Repo] ++ MyApp.Vault.child_specs()
+# Run once during deployment, after configuring the key directory.
 :ok = MyApp.Vault.setup()
 
-# 3. A resource.
+# In application.ex, supervise the provider alongside the repo.
+children = [MyApp.Repo] ++ MyApp.Vault.child_specs()
+
+# On the resource, declare which attributes to encrypt.
 defmodule MyApp.Accounts.User do
   use Ash.Resource, domain: MyApp.Accounts, data_layer: AshPostgres.DataLayer,
     extensions: [AshVault]
@@ -106,7 +107,7 @@ encrypt :api_key, legacy: MyApp.Encrypted.Binary, decrypt_for: [MyApp.Checks.Sys
 
 ## Looking up by value: searchable fields
 
-The only way to find rows by an encrypted value is opting in per field:
+Enable equality lookups on each field you need to search.
 
 ```elixir
 encrypt :email, searchable?: true, unique?: true, normalize: :downcase_trim
@@ -148,25 +149,25 @@ See `usage-rules/macaroons.md`.
 
 ## A scope is required on every operation
 
-Default scope is the Ash tenant. Every read, write, lookup, rotate and destroy needs one:
-`Ash.create!(cs, tenant: org_id)`. Without it you get an error, never an empty result:
-`AshVault.Errors.MissingScope` (from `filter_by/4`, the `:by_<field>` action, direct vault
-calls), or Ash's own tenant-required error on an Ash-multitenant resource. Not multitenant?
-Use `scope: AshVault.Scopes.Global` on the vault **and** `scope :global` on every resource.
-Background jobs and scripts need a tenant too.
+Pass the tenant on reads, writes, lookups, rotation and erasure. Include it in
+background jobs and scripts too. For example, use `Ash.create!(cs, tenant: org_id)`.
+
+If the tenant is missing, `filter_by/4`, `:by_<field>` and direct vault calls can
+raise `AshVault.Errors.MissingScope`. Ash may reject a multitenant request first.
+Handle either error explicitly. For one global scope, set `scope: AshVault.Scopes.Global`
+on the vault and `scope :global` on every resource.
 
 ## Errors: never conflate them
 
 | Error | Meaning | Correct response |
 |---|---|---|
-| `AshVault.Errors.KeyDestroyed` | Scope was crypto-erased on purpose | Data is gone. Show "deleted"; do not retry |
-| `AshVault.Errors.KeyNotFound` | Provider has no such key and no tombstone | Investigate; this is a fault |
-| `AshVault.Errors.ProviderUnavailable` | Key store unreachable or failed | Retry, alert. **Not** erasure |
-| `AshVault.Errors.ProviderForbidden` | Key store refused the request (`403`) | Alert; fix policy/token/address. **Not** retryable, **not** erasure |
-| `AshVault.Errors.CiphertextIntegrityFailed` | Stored bytes do not verify (tamper, wrong tenant/field/key) | Security incident, not a permissions error |
+| `AshVault.Errors.KeyDestroyed` | The provider confirmed erasure. | Show the data as deleted. Don't retry. |
+| `AshVault.Errors.KeyNotFound` | The requested key or version is missing. | Investigate the missing key. |
+| `AshVault.Errors.ProviderUnavailable` | The provider couldn't confirm the key's state. | Alert and retry when the provider recovers. |
+| `AshVault.Errors.ProviderForbidden` | The provider refused the request (`403`). | Check the policy, token and address before retrying. |
+| `AshVault.Errors.CiphertextIntegrityFailed` | Authentication failed. | Investigate tampering or a mismatched tenant, field or key as a security incident. |
 
-- **Never** treat `ProviderUnavailable` as "erased" or "no data". An outage must not look
-  like deletion.
+- Only a confirmed erasure means the data is gone. Never present an outage as deletion.
 - An OpenBao MAC `400` is rechecked against tombstones and key metadata. Confirmed
   erasure is `KeyDestroyed`; a missing or retired key version is `KeyNotFound`.
   Ambiguous metadata stays unavailable. Pairing the Transit MAC with raw keys raises
@@ -179,7 +180,7 @@ Background jobs and scripts need a tenant too.
 ## Rotation and erasure
 
 - `AshVault.rotate_key!(MyApp.Vault, scope)` mints a new key version. Old rows keep
-  decrypting; nothing is re-encrypted; lookup tokens are untouched.
+  decrypting with their original key versions. Lookup tokens stay the same.
 - `AshVault.destroy_keys!(MyApp.Vault, scope)` is **irreversible**. Never call it from
   anything a user, test fixture or retry loop can reach without a human decision.
 - Keep the key store a different system from the database, excluded from DB backups.
@@ -188,11 +189,10 @@ See `usage-rules/rotation_and_erasure.md`.
 
 ## Caching and logging
 
-- Key caching (`cache:` on the vault) is **off by default** and should stay off: a cache
-  makes erasure that bypasses your vault eventual (within the TTL) instead of immediate.
-- Never log, inspect, telemeter or put decrypted values or key material in error text, or
-  copy plaintext into other attributes, params or metadata. Generated arguments are
-  `sensitive?: true`; keep any you add by hand `sensitive?: true` too.
+- Leave `cache:` off unless you can tolerate the delay after out-of-band erasure.
+  Other nodes can serve keys until the current or historical TTL expires.
+- Keep plaintext and key material out of logs, telemetry, errors, params and metadata.
+  Mark any additional plaintext arguments `sensitive?: true`, just like the generated ones.
 
 ## Sub-rules
 

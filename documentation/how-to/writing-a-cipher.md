@@ -1,9 +1,9 @@
 # Writing a cipher
 
-A cipher turns `(plaintext, key, aad)` into `(ciphertext, nonce, tag)` and back. AshVault
-ships one, `AshVault.Ciphers.AES.GCM`, and you should have a specific reason before adding
-another — a hardware requirement, a compliance rule naming a different algorithm, or a
-migration away from one.
+Start with `AshVault.Ciphers.AES.GCM` for local encryption or
+`AshVault.Ciphers.OpenBaoTransit` to encrypt in OpenBao. Write your own
+cipher if you need different hardware or an algorithm those implementations
+don't support.
 
 ## The contract
 
@@ -12,54 +12,44 @@ migration away from one.
 
 @callback id() :: atom()
 @callback key_bytes() :: pos_integer()
-@callback encrypt(plaintext :: binary(), key :: binary(), aad :: binary()) ::
+@callback encrypt(plaintext :: binary(), key :: AshVault.Key.t(), aad :: binary()) ::
             {:ok, payload()} | {:error, term()}
-@callback decrypt(payload(), key :: binary(), aad :: binary()) ::
+@callback decrypt(payload(), key :: AshVault.Key.t(), aad :: binary()) ::
             {:ok, binary()} | {:error, term()}
 ```
 
-Rules:
-
-* **`id/0` is forever.** It is written into every envelope and is how a value is matched
-  back to the code that can open it. Version it in the name (`:aes_256_gcm_v1`), and if
-  you change the algorithm, parameters, or framing in any observable way, mint a *new* id
-  rather than redefining the old one. Values already in the database still say the old id.
-* **It must be an AEAD.** `aad` is not optional decoration: it is
-  `"ashvault:v1|<scope>|<Resource>|<field>"`, and binding it into the tag is what stops a
-  ciphertext being relocated between tenants, resources and columns. A cipher that ignores
-  `aad` silently removes threats 4, 5 and 6 from [the threat model](../topics/threat-model.md).
-* **Fresh nonce per encryption.** Never a counter derived from anything in the row. GCM
-  nonce reuse under the same key is catastrophic — it leaks the XOR of two plaintexts and
-  the authentication subkey.
-* **`key_bytes/0` must be exact.** `AshVault.Vault.verify_key_sizes!/2` compares it with
-  the provider's `key_bytes/0` at compile time where it can, and
-  `AshVault.Vault.Runtime` raises `AshVault.Errors.KeySizeMismatch` at the point of use
-  where it cannot.
-* **Error vocabulary.** Return `{:error, {:invalid_key_size, n}}` for a wrong-size key and
-  `{:error, :auth_failed}` (or any other term) for a verification failure. The first is
-  mapped to `AshVault.Errors.KeySizeMismatch` — a configuration fault, not retryable and
-  not tampering; everything else becomes `AshVault.Errors.CiphertextIntegrityFailed`. Getting
-  this backwards tells an operator their data was tampered with when they made a typo in
-  `config/runtime.exs`.
+* **Version the id.** Every envelope records `id/0`. If you change the
+  algorithm, parameters or framing, use a new id and keep the old decoder available.
+* **Authenticate the associated data.** Use AEAD and pass the supplied `aad`
+  unchanged. It binds the ciphertext to the scope, resource and field so the
+  value can't move between tenants or columns. See
+  [the threat model](../topics/threat-model.md).
+* **Generate a fresh nonce for every encryption.** Never derive it from the
+  row. Reusing a GCM nonce with the same key breaks confidentiality and
+  authentication.
+* **Report the exact key size.** `AshVault.Vault.verify_key_sizes!/2` checks
+  `key_bytes/0` against the provider at compile time where possible. Return
+  `{:error, {:invalid_key_size, n}}` at runtime for a key of the wrong size.
+  The vault raises `AshVault.Errors.KeySizeMismatch`.
+* **Handle opaque keys explicitly.** If you need raw key bytes and the
+  provider passes an `AshVault.Key` handle, return
+  `{:error, :opaque_key_unsupported}`.
+* **Return `{:error, :auth_failed}` for failed authentication.** The vault
+  raises `AshVault.Errors.CiphertextIntegrityFailed` on decrypt. For a
+  remote cipher, preserve `ProviderUnavailable` and `ProviderForbidden` so
+  the operator can tell an outage or refusal from a failed tag check.
 
 ## Failure modes that matter
 
 ### Validate nonce and tag lengths yourself, before `:crypto`
 
-This is the single sharpest edge in the whole cipher layer, and it is not obvious.
+The envelope stores nonce and tag lengths alongside the ciphertext. Both
+lengths come from the database. OTP 29 accepts short nonces and truncated
+GCM tags, so a successful call alone doesn't tell you whether the inputs
+matched your format.
 
-The envelope stores `nonce_len` and `tag_len` as bytes read straight out of the database.
-`:crypto.crypto_one_time_aead/7` on OTP 29 **accepts a truncated GCM tag** — verified: 1,
-2, 4, 8 and 12-byte tags all return plaintext, compared only over their leading bytes;
-only a 0-byte tag is rejected. GCM is CTR mode, so an attacker with database write access
-can XOR the ciphertext to any chosen plaintext, store `tag_len: 1`, and enumerate 256
-values. Success is guaranteed within 256 read attempts.
-
-Likewise a short nonce is a perfectly valid input to the primitive: OTP derives J0 by
-GHASHing anything that is not 96 bits, so a 1-byte nonce widens the space an attacker
-controls rather than erroring.
-
-So check both, before the key touches `:crypto`:
+Check the exact lengths before calling `:crypto`. For AES-256-GCM, AshVault
+requires a 12-byte nonce and a 16-byte tag.
 
 ```elixir
 defp validate_nonce(nonce) when byte_size(nonce) == @nonce_bytes, do: :ok
@@ -69,13 +59,12 @@ defp validate_tag(tag) when byte_size(tag) == @tag_bytes, do: :ok
 defp validate_tag(_tag), do: {:error, :auth_failed}
 ```
 
-Do not make these configurable. A per-vault `tag_bytes` option is an invitation to
-downgrade the forgery bound in config.
+Keep both lengths fixed for a given cipher id.
 
 ### Do not let `:crypto` raise through
 
-`:crypto` raises on some malformed inputs. `decrypt/3` is called with bytes from the
-database, so wrap it:
+`:crypto` can raise on malformed input from the database. Catch the exception
+inside the cipher.
 
 ```elixir
 defp safe_decrypt(ciphertext, key, nonce, tag, aad) do
@@ -85,8 +74,8 @@ rescue
 end
 ```
 
-A `FunctionClauseError` or an `ErlangError` escaping the cipher is an unhelpful 500 where
-a `CiphertextIntegrityFailed` belonged.
+This lets `decrypt/3` report a failed authentication through the usual
+error path.
 
 ### Add a total fallback clause
 
@@ -94,12 +83,11 @@ a `CiphertextIntegrityFailed` belonged.
 def decrypt(_payload, _key, _aad), do: {:error, :auth_failed}
 ```
 
-A payload map that does not have the three expected binary keys is not a decryptable
-payload; say so as a value rather than a match error.
+Return an error if any of the three payload fields is missing or isn't a binary.
 
 ## A worked example
 
-ChaCha20-Poly1305: 32-byte keys, 12-byte nonces, 16-byte tags.
+This ChaCha20-Poly1305 cipher uses 32-byte keys, 12-byte nonces and 16-byte tags.
 
 ```elixir
 defmodule MyApp.Ciphers.ChaCha20Poly1305 do
@@ -137,6 +125,8 @@ defmodule MyApp.Ciphers.ChaCha20Poly1305 do
     end
   end
 
+  def encrypt(_plaintext, %AshVault.Key{}, _aad), do: {:error, :opaque_key_unsupported}
+
   @impl AshVault.Cipher
   def decrypt(%{ciphertext: ciphertext, nonce: nonce, tag: tag}, key, aad)
       when is_binary(ciphertext) and is_binary(nonce) and is_binary(tag) and
@@ -151,6 +141,7 @@ defmodule MyApp.Ciphers.ChaCha20Poly1305 do
     end
   end
 
+  def decrypt(_payload, %AshVault.Key{}, _aad), do: {:error, :opaque_key_unsupported}
   def decrypt(_payload, _key, _aad), do: {:error, :auth_failed}
 
   defp safe_decrypt(ciphertext, key, nonce, tag, aad) do
@@ -172,8 +163,8 @@ end
 
 ## Registering it
 
-Two steps. First, put it in the registry so **decryption** can find it by id — the
-registry is keyed by the binary id, exactly what the envelope stores:
+Register the cipher under the binary id stored in the envelope. The vault
+uses this registry for decryption.
 
 ```elixir
 # config/config.exs
@@ -182,7 +173,7 @@ config :ash_vault, :ciphers, %{
 }
 ```
 
-Then point a vault at it so **new writes** use it:
+Then select the cipher for new writes.
 
 ```elixir
 defmodule MyApp.Vault do
@@ -192,11 +183,9 @@ defmodule MyApp.Vault do
 end
 ```
 
-Registry and vault are separate on purpose. Leaving the *old* cipher in the registry is
-how existing rows keep decrypting after you switch the default — `AshVault.Vault.Runtime`
-resolves the cipher from the envelope, never from the vault's configuration. Remove a
-cipher from the registry only once nothing in the database names it; until then a row
-carrying it fails with:
+Leave each old cipher in the registry while any rows or backups refer to
+it. `AshVault.Vault.Runtime` reads the cipher id from the envelope on every
+decrypt. Removing the old mapping too soon gives you this error.
 
 ```
 Unsupported cipher: "chacha20_poly1305_v1".
@@ -204,23 +193,22 @@ Unsupported cipher: "chacha20_poly1305_v1".
 Register it under `config :ash_vault, :ciphers, %{...}` if this build should support it.
 ```
 
-There is no migration tool for re-encrypting old rows onto a new cipher. The mechanism is
-the same as for [rotation](../topics/rotation.md): read and re-save the rows, which
-re-encrypts them with the vault's current cipher and current key.
+To move existing rows to the new cipher, read each encrypted field and
+write its value back through Ash. That uses the current cipher and key.
+See [rotation](../topics/rotation.md).
 
 ## Testing it
 
-`test/ash_vault/ciphers/aes_gcm_test.exs` and `test/ash_vault/cipher_test.exs` are the
-model. At minimum assert:
+See `test/ash_vault/ciphers/aes_gcm_test.exs` and
+`test/ash_vault/cipher_test.exs` for examples.
 
-* roundtrip, including empty plaintext and a large (1MB) plaintext;
-* a flipped ciphertext byte fails; a flipped tag byte fails; a flipped nonce byte fails;
-* the wrong key fails;
-* a **different AAD** fails — this is the one that proves relocation is impossible;
-* 1000 encryptions produce 1000 distinct nonces;
-* a key of the wrong size returns `{:error, {:invalid_key_size, n}}`, not `:auth_failed`;
-* a truncated tag (1, 2, 4, 8, 12 bytes) is **rejected**, and so is a short nonce;
-* `AshVault.Cipher.fetch("your_id")` returns your module once registered.
+* Round-trip empty plaintext and a large value (1 MB).
+* Change the ciphertext, tag, nonce, key and AAD one at a time. Each change
+  should cause authentication to fail.
+* Check that 1,000 encryptions produce 1,000 distinct nonces.
+* Check that a wrong-sized key returns `{:error, {:invalid_key_size, n}}`.
+* Reject short nonces and truncated tags (1, 2, 4, 8 and 12 bytes).
+* Check that `AshVault.Cipher.fetch("your_id")` returns `{:ok, YourModule}`.
 
 ## Related
 

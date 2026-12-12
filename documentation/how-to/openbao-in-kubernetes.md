@@ -1,13 +1,13 @@
 # Running against OpenBao in Kubernetes
 
-This guide configures the OpenBao providers for an application running as a pod. The pod
-logs in with its service account (no long-lived token in a Secret), and it trusts an
-OpenBao server certificate signed by a private CA.
+Use the pod's service account to log in to OpenBao and mount the private CA
+certificate in the pod. This lets you connect without keeping a long-lived
+OpenBao token in a Kubernetes Secret.
 
-Both settings live in the provider's configuration block. They apply to every request the
-provider makes: `AshVault.KeyProviders.OpenBao`, `AshVault.KeyProviders.OpenBaoTransit`,
-and `AshVault.Ciphers.OpenBaoTransit` and `AshVault.Macs.OpenBaoTransit` too, because
-those two read the `OpenBaoTransit` block.
+Configure `AshVault.KeyProviders.OpenBao` or `AshVault.KeyProviders.OpenBaoTransit`
+in `config/runtime.exs`. The Transit cipher and MAC
+(`AshVault.Ciphers.OpenBaoTransit` and `AshVault.Macs.OpenBaoTransit`) share the
+`OpenBaoTransit` provider's settings.
 
 ## Configuration
 
@@ -21,41 +21,40 @@ config :my_app, AshVault.KeyProviders.OpenBaoTransit,
 
 ### Address the active node
 
-With HA (`server.ha.enabled`), point `:address` at the chart's `<release>-active` Service,
-not the `<release>` Service that spans every pod. OpenBao standbys answer reads and run
-policy checks against their own copy of the data, which lags the active node slightly.
-AshVault creates a scope's key explicitly and then encrypts with it straight away; a
-standby that has not yet seen the new key treats that encrypt as a request to create the
-key, and a policy that withholds `create` on `transit/encrypt/*` (as recommended) refuses
-it with `403`. Verified against openbao 2.6.3 in a three-node Raft cluster: through the
-all-pods Service, encrypt immediately after create was refused every time on a standby,
-and succeeded a few hundred milliseconds later; through the active Service it never failed.
-A standby can equally serve a tombstone read from before a `destroy/1` landed.
+With HA (`server.ha.enabled`), set `:address` to the chart's
+`<release>-active` Service. The server certificate must cover that address.
 
-The `-active` Service only routes *new* connections. A pooled keep-alive connection opened
-while a node was active stays on that node after a leader change demotes it, and Finch has
-no maximum connection lifetime, so under steady traffic it never goes idle and never
-reconnects. That is why `reuse_connections` defaults to `false`: every request carries
-`connection: close`, opens a new connection, and lands on whichever node is active at that
-moment. Leave it off against HA. Turning it on is safe only for a single, non-HA node or
-servers run with `disable_standby_reads = true`, which makes standbys forward every
-request to the active node. That server setting is the defence for every client, not
-just AshVault.
+The `<release>` Service routes to every pod. A standby can lag behind the active
+node long enough to miss a new key or a tombstone. If you encrypt immediately
+after creating a key, a standby may treat the request as an implicit create.
+The recommended policy withholds `create` on `transit/encrypt/*`, so that
+request fails with `403`.
 
-`AshVault.KeyProviders.OpenBaoTransit.node_status/0` reports the HA role
-(`:active`, `:standby`, `:sealed`, `:uninitialized`) of the node a request lands on, from
-the unauthenticated `sys/health`. Log it at boot and export it as a gauge: `:standby` means
-`:address` does not reach the active node, and fresh-scope keys will fail.
+We saw this on OpenBao 2.6.3 in a three-node Raft cluster. Each immediate
+encrypt on a standby failed and succeeded a few hundred milliseconds later.
+Every request through the active Service succeeded.
 
-The server certificate must name the address you configure (see below).
+Leave `reuse_connections` at its default of `false` for HA. The active Service
+routes new connections. After a leader change, a pooled connection can keep
+sending traffic to the former leader indefinitely. Finch has no maximum
+connection lifetime. AshVault sends `connection: close` so the next request
+opens a new connection.
 
-Use `auth:` **or** `token:`, never both. AshVault raises `ArgumentError` if both are set
-rather than guess which one you meant. The static `token:` forms (a binary,
-`{:system, "VAR"}` or a zero-arity function) work as before.
+Only enable connection reuse on a single non-HA node or with
+`disable_standby_reads = true`. That setting makes standbys forward all
+requests to the active node for every client.
+
+`AshVault.KeyProviders.OpenBaoTransit.node_status/0` reads the unauthenticated
+`sys/health` endpoint. Log the result at boot and expose it as a gauge. It
+reports `:active`, `:standby`, `:sealed` or `:uninitialized`. If you see
+`:standby`, check the Service address and connection reuse.
+
+Choose one of `auth:` or `token:`. Setting both raises `ArgumentError`.
+`token:` accepts a binary, `{:system, "VAR"}` or a zero-arity function.
 
 ## Kubernetes auth
 
-`auth: {:kubernetes, opts}` takes:
+Set these options in `auth: {:kubernetes, opts}`.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -66,8 +65,7 @@ rather than guess which one you meant. The static `token:` forms (a binary,
 | `:backoff_min` / `:backoff_max` | `1_000` / `30_000` | Milliseconds between failed logins, doubling |
 | `:login_timeout` | `15_000` | How long a caller waits for a login in flight |
 
-How it behaves, in short. See `AshVault.KeyProviders.OpenBao.KubernetesAuth` for the
-details.
+`AshVault.KeyProviders.OpenBao.KubernetesAuth` manages login and refresh.
 
 - **One token holder per provider.** It starts on first use under AshVault's own
   supervisor, so there is nothing to add to your supervision tree. The `:ash_vault`
@@ -75,10 +73,10 @@ details.
   gets `ProviderUnavailable` with reason `{:not_started, :ash_vault}`.
 - **The login.** The holder posts the service-account JWT to
   `/v1/auth/<mount>/login` and caches the client token.
-- **Refreshing.** Once two thirds of the lease has passed, it logs in again from
-  scratch. It re-reads the JWT file each time, because the kubelet rotates projected
-  tokens. A fresh login is also not limited by the role's `token_max_ttl`, which
-  `renew-self` would be.
+- **Refreshing.** By default, the holder logs in again two thirds of the way
+  through the lease. It reads the JWT file each time because the kubelet rotates
+  projected tokens. A fresh login starts a new lease even when `token_max_ttl`
+  would prevent another `renew-self`.
 - **Requests never wait on a refresh.** A request that arrives while a refresh is
   running uses the current token. When there is no valid token, concurrent requests
   share a single login.
@@ -115,26 +113,26 @@ with `transit/hmac` and `transit/verify`, so the MAC key never leaves OpenBao ei
 
 ## Server-enforced retirement
 
-Stock Transit is the default (`server_retirement: false`). Its client-side tombstone
-recheck cannot clean up a delayed create when that client dies. For permanent
-no-recreation at the server, install the optional plugin from the repository's
-`openbao_plugin/` directory and set `server_retirement: true` on either provider.
+Stock Transit is the default (`server_retirement: false`). If a client dies
+before it can recheck the tombstone, a delayed create can still finish. To
+enforce retirement on the server, install the plugin from `openbao_plugin/`
+and set `server_retirement: true` on either provider.
 
 The plugin uses OpenBao SDK 2.7.1 transactions, tested against OpenBao 2.6.2 with Raft
 storage. A backend without transactional storage fails with HTTP 503. Every key
 operation, including export, rotation, AEAD and HMAC, checks the retirement marker
 in the same transaction as its key access. Retirement deletes policy and archive
 entries for all three key purposes and permanently marks their names. Concurrent
-creators cannot commit across that retirement transaction. A lost commit response
-remains an outage; repeat destruction until confirmed.
+creators can't commit across that retirement transaction. If the commit response
+is lost, treat it as an outage and repeat destruction until confirmed.
 
-This is a restricted Transit backend for AshVault keys, not a general Transit
-replacement. It supports the AES-GCM and ChaCha20-Poly1305 profiles used by AshVault,
+Use a dedicated Transit mount for AshVault keys. The plugin supports the
+AES-GCM and ChaCha20-Poly1305 profiles used by AshVault,
 versioned exports, rotation, AEAD with associated data and SHA-256 HMAC. Derived,
 convergent, imported, soft-deleted, auto-rotating or plaintext-backup-enabled keys
 are refused. Import/restore, implicit creation, retirement deletion and other Transit
-operations are unavailable. Unsupported request options are rejected. Use a dedicated
-AshVault mount; inventory existing key profiles before upgrading one.
+operations are unavailable. The plugin rejects unsupported request options.
+Check the existing key profiles before upgrading a mount.
 
 ### Build and install
 
@@ -207,26 +205,29 @@ Set `server_retirement: true`, verify `provider.setup()` succeeds, then resume w
 No re-encryption or lookup-token rebuild is needed. Subsequent scope retirement needs
 no per-scope writer drain. Route requests to the active node as described above.
 
-The library retains KV tombstones as well as server markers. Reverting the application
-flag keeps recognizing scopes erased through the provider, but does not switch the
-server backend: stock-mode key deletion is unsupported by the plugin and fails closed.
-Reverting the mount implementation is a separate operator change: retain
-its storage and KV tombstones, stop writers, and reconcile every server retirement into
-KV first if operators used the raw plugin endpoint. Never remove or restore retirement
-metadata to reactivate a scope. No mode can revoke already-exported keys, recall
-in-flight responses or erase historical OpenBao snapshots/Raft logs.
+AshVault retains KV tombstones alongside server markers. If you turn off
+`server_retirement`, the provider still recognises erased scopes. The plugin
+stays installed and refuses stock-mode key deletion.
+
+To revert the mount, stop writers and preserve both the storage and KV
+tombstones. If operators used the raw plugin endpoint, first reconcile every
+server retirement into KV. Never remove or restore retirement metadata to
+reactivate a scope. Neither mode can revoke exported keys, recall in-flight
+responses or erase historical OpenBao snapshots or Raft logs.
 
 ### Verify the plugin
 
-`ASHVAULT_BACKEND` is the shared test selector: `memory` (default) runs without services;
-`openbao` includes both stock Transit and plugin integration checks. From
-`openbao_plugin/`, run `ASHVAULT_BACKEND=openbao go test -race -count=1 -timeout 3m ./...` with `bao`, `curl`,
-`go` and `rtk` on PATH (Linux). It starts its own disposable Raft server, upgrades stock
-keys in place, kills delayed clients and the plugin process, and restarts the server.
-For Elixir, `ASHVAULT_BACKEND=openbao mix test` includes the full PostgreSQL/OpenBao
-suite. Prepare stock Transit at `transit` and an initialized plugin at `ashvault-transit`.
-`BAO_ADDR` and `BAO_TOKEN` configure their connection; no separate integration toggles
-are needed.
+Both suites default to `ASHVAULT_BACKEND=memory` and run without services.
+Set `ASHVAULT_BACKEND=openbao` to include the integration tests.
+
+* **Go** — from `openbao_plugin/` on Linux, run
+  `ASHVAULT_BACKEND=openbao go test -race -count=1 -timeout 3m ./...` with
+  `bao`, `curl`, `go` and `rtk` on your PATH. The suite starts a disposable
+  Raft server, upgrades stock keys in place, kills delayed clients and the
+  plugin process, and restarts the server.
+* **Elixir** — start PostgreSQL, prepare stock Transit at `transit` and
+  initialise the plugin at `ashvault-transit`. Set `BAO_ADDR` and `BAO_TOKEN`,
+  then run `ASHVAULT_BACKEND=openbao mix test` from the repository root.
 
 ### Migrate ambiguous binary scopes
 

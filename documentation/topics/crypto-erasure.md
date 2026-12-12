@@ -1,59 +1,39 @@
 # Crypto-erasure
 
-This is the feature AshVault exists for. One sentence:
-
-> Customer data remains present in historical database backups, but destroying that
-> customer's encryption keys makes the historical ciphertext permanently undecryptable.
-
-Everything else in the library is in service of that sentence.
+Destroying a scope's keys makes its encrypted fields unreadable in the live
+database and in older backups. This depends on keeping keys out of database
+backups and accounting for any copies of the keys.
 
 ## The problem it solves
 
-You receive a deletion request. You delete the rows. Six weeks later you restore last
-month's backup to recover from an unrelated incident — and the deleted customer is back.
-Not because anyone was careless: the backup is *supposed* to contain the state of the
-database at that time, and that state included their data.
+You delete a customer's rows. Six weeks later you need to restore a backup taken
+before the deletion. The restore brings the rows back.
 
-`DELETE` cannot reach backwards into a tarball. Neither can a retention policy, an audit
-log, or a promise.
-
-Encryption can, if and only if the keys live somewhere the restore does not reach. Then
-"delete the data" becomes "destroy the key", the ciphertext in every historical backup
-becomes 32 bytes of uniform noise per block, and the restore brings back rows nobody —
-including you — can read.
+If you encrypted those fields and destroyed the customer's keys, the restored
+rows still contain ciphertext. A database restore alone can't decrypt it.
 
 ## What destroying keys guarantees
 
-`AshVault.destroy_keys!(vault, scope)` — or `mix ash_vault.destroy_keys` — asks the key
-provider to destroy every key version for a scope and record a **tombstone**. After it
-returns:
+Call `AshVault.destroy_keys!(vault, scope)` or run `mix ash_vault.destroy_keys`.
+The provider records a **tombstone** and destroys every key version for that scope.
+If you cache keys, [check eviction](threat-model.md#key-caching) before treating
+erasure as complete.
 
-1. **Every value ever encrypted under that scope is unreadable.** Every encrypted field of
-   every resource in that scope, in the live database and in every backup, snapshot, WAL
-   archive, logical dump and stolen replica that already exists. There is no partial
-   recovery: AES-256-GCM with a destroyed key is noise.
-2. **Reads fail with a specific, distinguishable error.**
-   `AshVault.Errors.KeyDestroyed`, from `Ash.read/2`, as a clean error value — not a
-   raised exception, not a 500, and specifically **not**
-   `AshVault.Errors.CiphertextIntegrityFailed`. Destruction is checked *before* any decryption
-   is attempted, so erasure never looks like tampering.
-3. **The scope cannot come back.** This is the tombstone's job, and it is the difference
-   between crypto-erasure and silent data loss. See below.
-4. **Restoring a database backup does not undo it.** The keys were never in the database.
-   This is asserted end to end in `test/acceptance/backup_restore_test.exs`, against a
-   real `pg_dump`/`psql` restore, twice: once with keys in OpenBao and once with keys in a
-   `Local` root deliberately outside the backup. Step 8 of that test — rows present again,
-   reads *still* `KeyDestroyed` — is the whole library.
-5. **Erasure is per scope, per subject, not per table.** Destroying tenant A's key leaves
-   tenant B entirely untouched, and B's rows keep decrypting, in the same tables, in the
-   same restore.
+1. Encrypted fields in the scope become unreadable across all resources. This
+   includes copies in snapshots, WAL archives, logical dumps and replicas.
+2. Loading an encrypted field through `Ash.read/2` returns an error containing
+   `AshVault.Errors.KeyDestroyed`. The provider checks the tombstone before
+   decryption, so you can distinguish erasure from `CiphertextIntegrityFailed`.
+3. The tombstone prevents a later write from recreating the scope.
+4. Restoring PostgreSQL leaves the tombstone in place.
+   `test/acceptance/backup_restore_test.exs` checks this with `pg_dump` and
+   `psql`, once with OpenBao and once with a `Local` root outside the backup.
+5. Other scopes still decrypt normally, even in the same tables after a restore.
 
 ## What it does not guarantee
 
-Be precise about this with anyone you are making a deletion promise to.
-
-**It does not erase plaintext that left AshVault.** Crypto-erasure erases what the
-*ciphertext* held. Anything copied out before erasure is out of reach:
+**Plaintext copies survive.** Before you promise deletion, check where your
+application sends decrypted values. Common places include
 
 * logs, exception reports and APM traces that captured parameters or structs,
 * analytics pipelines, data warehouses and CDC streams fed from the app layer,
@@ -61,15 +41,14 @@ Be precise about this with anyone you are making a deletion promise to.
   plaintext,
 * caches and search indexes built from decrypted values.
 
-Inventory those paths *before* you promise deletion to anyone. AshVault scrubs plaintext
-from `changeset.arguments` and `changeset.params`, and marks the backing attribute and the
-action argument `sensitive?: true`, which covers the accidental-`inspect` case. It cannot
-cover a pipeline you built on purpose.
+AshVault removes plaintext from `changeset.arguments` and `changeset.params`.
+It also marks the backing attribute and action argument `sensitive?: true` to
+reduce accidental disclosure through `inspect`. You still need to handle any
+copies your application makes.
 
-**It does not erase metadata.** The row still exists. Row counts, row existence,
-timestamps, foreign keys, and ciphertext length (which leaks plaintext length within a
-block) are all still there. AshVault does not pad. An `encrypted_ssn` column is visibly
-nine-ish bytes long in every backup. Where that matters, pad before encrypting.
+**Metadata survives.** Row counts, timestamps, foreign keys and ciphertext
+lengths remain visible. AshVault doesn't pad values. If the length of a value
+is sensitive, pad it before encryption.
 
 **It does not erase the bytes from the media.** `AshVault.KeyProviders.Local` overwrites
 each key file with random bytes before unlinking, and that is best-effort only. On
@@ -79,17 +58,12 @@ the original blocks survive until they are reclaimed, if ever. Treat the tombsto
 AEAD as the mechanism that makes data unreadable, not the overwrite. If you need
 media-level erasure, use full-disk encryption and destroy the volume key.
 
-**It does not survive a key backup.** If you have a copy of the key store from before the
-destroy, you can restore it and the data comes back. Your key-store retention window is
-the real lifetime of a "destroyed" key. This is a genuine, sharp tradeoff with no free
-answer:
+**A key backup can undo erasure.** Restoring the key store to a point before
+destruction can restore access to the data. Keeping no key backups means a lost
+key store can make the entire database's encrypted fields unreadable.
 
-* Keeping key backups makes erasure harder — every retained copy can resurrect a
-  destroyed subject.
-* Keeping no key backups makes data loss easy — losing the key store destroys every
-  encrypted value in the database, permanently.
-
-Decide which risk you are underwriting, write it down, and test the restore.
+Set a retention policy for key backups, document how long recovery remains
+possible and test the restore.
 
 **It does not defend against a compromised application.** Plaintext exists in the BEAM
 whenever a value is encrypted or decrypted, and an attacker with code execution can
@@ -153,11 +127,9 @@ interrupted destroy is visible to an operator.
 
 ### Writes racing a destroy
 
-A write that arrives while a destroy is in flight does not get to store an unreadable
-row. If the provider reports `{:error, :destroyed}` during the write's opportunistic
-rotation, `AshVault.Vault.Runtime` raises `AshVault.Errors.KeyDestroyed` rather than
-falling back to the pre-destroy key. A rejected write is recoverable; a "successful" write
-storing ciphertext nobody can ever read is not.
+If the provider returns `{:error, :destroyed}` during rotation on write,
+`AshVault.Vault.Runtime` raises `AshVault.Errors.KeyDestroyed`. Falling back to
+the previous key would let the write succeed with unreadable ciphertext.
 
 With stock Transit (the default), both OpenBao providers recheck the scope tombstone after attempting to create a
 transit key. A create request can be delayed until after `destroy/1` has already finished
@@ -183,7 +155,7 @@ Successful destruction needs no creator cleanup or per-scope writer drain. An ou
 unsupported backend or uncertain commit remains `ProviderUnavailable`; retry destruction
 until confirmed. This does not recall keys already exported or responses already in
 flight, remove application caches, or erase historical OpenBao snapshots and Raft logs.
-See [installation and migration](openbao-in-kubernetes.md#server-enforced-retirement).
+See [installation and migration](../how-to/openbao-in-kubernetes.md#server-enforced-retirement).
 
 ## Running it
 
@@ -282,38 +254,36 @@ resource that happens to have encrypted fields.
 
 ## Operational checklist
 
-Before you rely on this in production:
+Use this checklist before relying on crypto-erasure in production.
 
-- [ ] **The key store is a different system from the database.** Not a different schema,
-      not a different table, not a different database on the same server that one
-      `pg_dumpall` covers. A different system, with its own credentials.
-- [ ] **The key store is excluded from the database backup job**, explicitly, and is not
-      on a volume you snapshot with the database. If one restore brings back both, the
-      central promise is void.
-- [ ] **The key store has its own backup and its own retention policy**, written down, with
-      the erasure-versus-loss tradeoff stated. Test that restore.
-- [ ] **You have run the equivalent of `test/acceptance/backup_restore_test.exs` against
-      your own deployment**: write, back up, destroy, restore, confirm the restored rows
-      still read `KeyDestroyed` and another scope still decrypts.
-- [ ] **For `Local`:** the root is initialised with `mix ash_vault.local.init`, the
-      sentinel is present, the mode is `0700`, and it is a mount point that is actually
-      mounted at boot. Confirm the provider *refuses to start* when it is not — that
-      refusal is the safety mechanism, not an inconvenience.
-- [ ] **For `OpenBao`:** the KV mount exists (`AshVault.KeyProviders.OpenBao.setup/0`), the
-      app's token has transit *and* the `transit/export` capability, and nothing else does.
-- [ ] **Your monitoring distinguishes `KeyDestroyed` from `ProviderUnavailable` from
-      `CiphertextIntegrityFailed`.** They mean close the ticket, page someone, and investigate
-      an attack, respectively. `ProviderForbidden` is its own alert: the key store refused
-      the request, so fix its policy, token or address rather than retrying. See [Operations](operations.md).
-- [ ] **You have inventoried every path plaintext takes out of the application** — logs,
-      warehouse, CDC, integrations, caches, search — and either stopped them or included
-      them in the deletion runbook.
-- [ ] **Your deletion runbook records which scope was destroyed and when.** The tombstone
-      is the provider's record; you want one of your own too, because
-      `mix ash_vault.key_info` tells you a scope is destroyed but not who asked.
-- [ ] **No key cache is in play.** v1 has none, so keys are not resident between
-      operations. If you ever add one, it must be evicted synchronously *before*
-      `destroy_keys!/2` returns, or erasure is a lie for the length of the TTL.
+- [ ] **Separate the key store from the database.** Give it its own credentials.
+      A second database covered by the same `pg_dumpall` won't work.
+- [ ] **Exclude keys from database backups.** Check volume snapshots as well as
+      logical dumps. One restore must never bring back both the data and the keys.
+- [ ] **Document key backup retention.** Account for the risks of losing the
+      key store and of retaining copies of erased keys. Test key recovery.
+- [ ] **Test a database restore.** Write data for two scopes, back up the
+      database, destroy one scope and restore the database. Confirm you get
+      `KeyDestroyed` for that scope and can still decrypt the other. See
+      `test/acceptance/backup_restore_test.exs`.
+- [ ] **Check the Local mount.** Initialize the root with `mix ash_vault.local.init`.
+      Confirm the sentinel exists, the mode is `0700` and the volume mounts at
+      boot. Test that the provider refuses to start without the mount.
+- [ ] **Check OpenBao access.** For the exporting provider, create the KV mount
+      with `AshVault.KeyProviders.OpenBao.setup/0` and restrict Transit and
+      `transit/export` access to the application.
+- [ ] **Set up separate alerts.** Distinguish a confirmed `KeyDestroyed` from
+      a provider outage (`ProviderUnavailable`) and an integrity failure
+      (`CiphertextIntegrityFailed`). For `ProviderForbidden`, check the policy,
+      token and address. See [Operations](operations.md).
+- [ ] **Trace plaintext copies.** Include logs, warehouses, CDC, integrations,
+      caches and search indexes in the deletion runbook.
+- [ ] **Record the scope, time and requester.** `mix ash_vault.key_info`
+      confirms destruction but can't tell you who requested it.
+- [ ] **Check for cached keys.** Caching is off by default. If you enable it,
+      destroy keys through the running vault and confirm eviction on connected
+      nodes. Account for disconnected nodes and out-of-band deletions in your
+      [cache expiry window](threat-model.md#key-caching).
 
 ## Related
 

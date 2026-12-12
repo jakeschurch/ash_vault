@@ -1,42 +1,38 @@
 # Threat model
 
-AshVault encrypts individual Ash attributes with a key that belongs to a **scope** (by
-default, the Ash tenant). The key material lives in an external key provider. This document
-states precisely what that does and does not buy you.
-
-Read the non-goals. They are not a disclaimer; they are half the design.
+AshVault encrypts individual Ash attributes and stores the keys outside the
+database. Each key belongs to a scope, usually an Ash tenant. Start with what
+a database backup contains, then consider who can also access the application,
+provider or key backups.
 
 ## The property we are actually buying
 
-> Customer data remains present in historical database backups, but destroying that
-> customer's encryption keys makes the historical ciphertext permanently undecryptable.
-
-Everything below is in service of that sentence.
+After you destroy a customer's keys, restoring an old database backup restores
+the encrypted rows. It can't restore access to those values unless you also
+recover the keys. Copies of plaintext and copies of keys need their own
+retention policies.
 
 ## In scope — attacks AshVault defends against
 
 ### 1. Historical PostgreSQL backups, snapshots, and logical dumps
 
-Encrypted columns contain only an AshVault envelope: magic, envelope version, cipher id,
-key version, nonce, auth tag, ciphertext. No key material, no wrapped key, no plaintext. A
-`pg_dump`, a filesystem snapshot, a WAL archive, or a stolen replica yields ciphertext
-only.
-
-There is no plaintext column to forget about, either: the transformer *removes* the
-attribute entity, so no data layer can write one.
+An encrypted column contains an AshVault envelope with magic bytes, envelope
+version, cipher ID, key version, nonce, authentication tag and ciphertext.
+The transformer removes the original attribute for ordinary encrypted fields.
+A `pg_dump`, snapshot, WAL archive or replica therefore has the encrypted
+values without the keys. A plaintext column kept during migration is still
+visible in backups.
 
 ### 2. Accidental restoration after a deletion request
 
-This is the motivating case. Because the key store is a separate system, restoring an old
-database does not restore keys. The provider keeps a **tombstone** for a destroyed scope,
-so a destroyed scope cannot be silently re-created by a later write — reads return
-`AshVault.Errors.KeyDestroyed`, not a generic failure, and not fresh usable ciphertext.
+The provider records a **tombstone** for a destroyed scope. Restoring a database
+backup leaves that tombstone in place. Reads that need the key return
+`AshVault.Errors.KeyDestroyed`, and later writes can't recreate the scope.
 
 ### 3. Database compromise without key-provider compromise
 
-An attacker with full read access to PostgreSQL — including `pg_dump`, replication, or a
-leaked snapshot — obtains no plaintext. Breaking one tenant's data requires the key
-provider.
+Reading PostgreSQL alone doesn't reveal the plaintext of an encrypted field.
+Row structure, value lengths and any equality tokens remain visible.
 
 ### 4. Ciphertext moved between tenants
 
@@ -73,19 +69,15 @@ what new writes use without touching, or endangering, existing rows.
 
 ### 8. Operational distinguishability
 
-`KeyDestroyed`, `KeyNotFound`, `ProviderUnavailable`, `CiphertextIntegrityFailed`,
-`KeySizeMismatch` and `InvalidScope` are distinct errors. A provider outage never looks
-like erasure; erasure never looks like an outage or like tampering; a configuration typo
-is never reported as either. This matters when someone has to decide whether to page or to
-close a ticket. See [Operations](operations.md) for the full taxonomy.
+Operators need to distinguish `KeyDestroyed`, `KeyNotFound`,
+`ProviderUnavailable`, `CiphertextIntegrityFailed`, `KeySizeMismatch` and
+`InvalidScope`. For example, a confirmed erasure can close a deletion request.
+An unavailable provider leaves the request unresolved.
+See [Operations](operations.md) for how to handle each error.
 
-This is a **deliberate divergence** from `ash_cloak`, which recommends a generic
-"decryption failed" so the error itself discloses nothing. The trade, the small disclosure
-it accepts (erasure is observable to someone who can already read the ciphertext), why
-AES-GCM means it is not a padding oracle, and the boundary responsibility it puts on any
-public API built on AshVault are all written up in
-`documentation/adr/0002-distinguishable-crypto-errors.md`. Read it before exposing these errors to
-an end user.
+Exposing these distinctions to callers can reveal which scopes were erased.
+Before returning errors through a public API, read
+[the decision on distinguishable errors](../adr/0002-distinguishable-crypto-errors.md).
 
 ### 9. Unstable identifiers silently relocating key material
 
@@ -108,19 +100,20 @@ atom interning and funs/refs/ports.
 
 ## Out of scope — non-goals
 
-AshVault does **not** defend against these, and no configuration of it will.
+Account for these risks separately in your application and deployment.
 
 ### A compromised application process
 
-Plaintext exists in the BEAM's memory whenever a value is encrypted or decrypted. An
-attacker with code execution in your app, a remote console, or the ability to attach
-`:observer` can read plaintext and can request keys from the provider exactly as the app
-does.
+Plaintext reaches the BEAM during encryption and decryption. Anyone able to
+run code in your application, open a remote console or attach `:observer` can
+access that plaintext. Code running as the application can also make the same
+provider requests as the application.
 
 ### An attacker controlling both the app and the provider
 
-If the same credential or the same host grants both, there is no separation left to
-exploit. The provider token is the crown jewel; treat it as such.
+If one credential or host grants access to both systems, whoever controls it
+can read the encrypted values and use the provider to decrypt them. Protect
+provider credentials separately from database credentials.
 
 ### Plaintext that escapes through other doors
 
@@ -209,9 +202,9 @@ below.
 
 ## Choosing between the two OpenBao providers
 
-AshVault ships two providers over the same OpenBao transit engine. They are not
-"basic and advanced"; they trade different things, and most applications should use the
-first one.
+Choose based on where the data encryption key (DEK) may be used, which fields
+need equality searches and how many values you read per request. Both providers
+use OpenBao Transit.
 
 | | `AshVault.KeyProviders.OpenBao` | `AshVault.KeyProviders.OpenBaoTransit` |
 |---|---|---|
@@ -226,51 +219,35 @@ first one.
 
 ### What the transit provider actually buys
 
-Exactly one thing: the DEK never becomes an Elixir term. Not on a heap, not in a crash
-dump, not in a core file, not readable by anything that can attach to the BEAM after the
-fact. This is strictly stronger than the Rust NIF (`ash_vault_rustler`), which keeps key
-material off the *BEAM* heap but still inside your process's address space.
+`OpenBaoTransit` keeps the DEK inside OpenBao. The application receives a
+handle, so dumping the application's memory doesn't expose the raw key. The
+Rust NIF (`ash_vault_rustler`) can keep keys off the BEAM heap, but those keys
+still live in the application process.
 
-It buys nothing else. It is not a defence against a compromised application process — an
-attacker with code execution can call `transit/encrypt` and `transit/decrypt` with your
-token exactly as the app does. What they cannot do is walk away with the key itself and
-decrypt your database offline, later, without the token.
+An attacker running code in your application could still use its token to
+call `transit/encrypt` or `transit/decrypt`. They'd need continuing access to
+OpenBao to decrypt more data after losing access to the application.
 
 ### What it costs, stated plainly
 
-**Three HTTP round trips per encrypted value, on both read and write.** Per value, not
-per query. These numbers are measured with a `[:finch, :request, :stop]` counter in
-`test/ash_vault/ciphers/open_bao_transit_test.exs`, not estimated:
+Budget **three HTTP round trips per encrypted value** with stock Transit and
+an existing key. On decrypt, the provider checks the scope tombstone, reads
+`transit/keys/<name>` to verify the key is non-exportable, then calls
+`transit/decrypt`. The first write in a scope also needs to create the key.
 
-| | encrypt | decrypt |
-|---|---|---|
-| `AshVault.KeyProviders.OpenBaoTransit` | 3 | 3 |
-| `AshVault.KeyProviders.OpenBao` | 3 | 2 |
-| either, behind `AshVault.KeyProviders.Cached`, on a hit | 0 | 0 — *but see below* |
+`test/ash_vault/ciphers/open_bao_transit_test.exs` measures requests with a
+`[:finch, :request, :stop]` counter. The numbers in the table assume no
+retries or extra retirement checks.
 
-The three calls on a transit decrypt are: the scope's tombstone read, the
-`transit/keys/<name>` metadata read (which is also where `exportable` is verified), and
-`transit/decrypt`. Only the last one is the cipher's.
+`AshVault.KeyProviders.Cached` caches binary keys. A Transit handle passes
+through uncached, so each operation still checks the tombstone. The exporting
+provider can skip network requests on a cache hit.
 
-The caching row has an asterisk that matters. `AshVault.KeyProviders.Cached` caches a key
-only when it `is_binary/1`, so a `AshVault.Key` handle passes straight through it,
-uncached, on every single call. The handle is in principle cacheable — it is a
-deterministic `{transit_key_name, version}` pair with no secret in it — but caching it
-would also cache the tombstone decision that gates it, which is precisely the erasure-SLA
-trade `AshVault.KeyProviders.Cached` documents at length. Today the wrapper simply does
-nothing for this provider.
-
-So the honest comparison is not "one call versus zero". It is: **with caching on, the
-exporting provider costs 0 calls per value and this one costs 3.** Transit does have
-batch endpoints (`transit/encrypt` accepts a `batch_input`), but the `AshVault.Cipher`
-contract is one value at a time, so they go unused.
-
-Budget it honestly: at a 1 ms round trip inside one datacenter, a 50-row page with two
-encrypted columns is ~300 calls and ~300 ms of added latency, serialised, because
-`AshVault.Calculations.Decrypt` reduces over values one at a time. If OpenBao is a
-network hop away, it is worse. Measure before rolling it out beyond the fields that
-genuinely need it — and note that "beyond the fields that need it" is expressible: point
-one resource at a transit-backed vault and the rest at the exporting one, per
+For a 50-row page with two encrypted columns, expect about 300 calls. At a
+1 ms round trip, that's roughly 300 ms of network time if you make them
+serially. The cipher handles one value at a time, so it can't use Transit's
+batch endpoints. Measure with your own workload. You can point just the
+resources that need Transit at a separate vault, as shown in
 [Two vaults in one application](two-vaults.md).
 
 ### Choose the transit provider when
@@ -391,74 +368,54 @@ that escapes through other doors*, above.
 
 ### Key backups versus erasure
 
-There is no free answer here. Retained copies of the key store can resurrect a destroyed
-subject, so your key-backup retention window is the real lifetime of a "destroyed" key; no
-copies at all means losing the key store destroys every encrypted value permanently.
-State which risk you are underwriting and test the restore.
+A backup taken before erasure can restore access to a destroyed scope.
+Keeping no backups makes losing the key store permanent. Document your
+retention window and test recovery. See [Operations](operations.md#what-to-back-up-and-what-never-to-back-up).
 
 ### Key caching
 
-v1 has **no** key cache, so keys are not resident between operations. Any future
-`AshVault.KeyCache` must be in-memory only, TTL-bounded, and evicted **synchronously
-before** `AshVault.destroy_keys!/2` returns — otherwise erasure is a lie for the length of
-the TTL. `AshVault.Vault.Runtime.destroy!/2` carries a commented call site marking where
-that eviction goes.
+Caching is off by default. If you enable `cache:`, route erasure through the
+running application's vault. By default, `AshVault.KeyProviders.Cached` evicts
+the scope from every connected node and waits for acknowledgement. If a node
+fails to acknowledge, the operation reports an error.
+
+A disconnected node can still hold a cached key. So can the running app if
+you destroy a key from a separate, unclustered Mix process. Those copies can
+remain usable until they expire. Account for the longer of `ttl` and
+`historical_ttl`, both 30 seconds by default. With `cluster: false`, eviction
+only reaches the local node.
 
 ### Lookup tokens leak equality within a scope, by construction
 
-`encrypt :email, searchable?: true` stores a second, deterministic column:
-`email_lookup = HMAC-SHA256(k, normalize(plaintext))`. It is opt-in per field, and turning
-it on is a **deliberate disclosure**, not a neutral index.
+With `encrypt :email, searchable?: true`, AshVault stores
+`email_lookup = HMAC-SHA256(k, normalize(plaintext))` alongside the ciphertext.
 
-What it gives away, and to whom:
+* Anyone with a database copy can group rows by normalized value and count
+  how often each value appears. A common token might identify the most common
+  country in your data.
+* Someone with the lookup key can also check guesses. That can reveal values
+  from small or predictable sets, such as dates of birth or phone numbers.
+  Avoid searchable fields for booleans, blood types and other small sets.
+* Per-scope lookup keys keep the same value from producing a shared token
+  across tenants. HKDF separates resources and fields within each scope.
 
-* **Which rows share a value — to anyone with the database, with no key at all.** Two rows
-  with the same token hold the same value. That is a deduplication oracle, a social graph
-  and a re-identification vector, and it is visible in every historical backup you have
-  ever taken. It is also precisely what makes the index work: you cannot have equality
-  search without publishing the equality relation.
-* **The frequency distribution**, to the same audience. The most common token in a
-  `country` column is the most common country.
-* **Confirmation of a guess, to an attacker who also holds the lookup key.** They compute
-  `HMAC(k, "alice@example.com")` and look for it. They cannot *decrypt*: the lookup key is
-  HKDF-separated from the data key, so the ability to search is strictly weaker than the
-  ability to read, and a component that only needs to search can hold one without the
-  other. But for a field with a small or enumerable domain — phone numbers, national IDs
-  with checksums, dates of birth — "confirm a guess" is equivalent to "recover the value"
-  by brute force. HMAC is fast on purpose; it is not a password hash and does not pretend
-  to be.
+The lookup secret comes from `c:AshVault.KeyProvider.lookup_key/1`, independently
+of the data encryption key. `AshVault.rotate_key!/2` leaves the lookup secret
+alone so existing logins and unique indexes keep working.
+`test/ash_vault/lookup_rotation_test.exs` covers this. `AshVault.destroy_keys!/2`
+destroys both kinds of key under the same tombstone.
 
-**Low-cardinality fields are a bad fit and should be refused at design time.** A
-`searchable?: true` boolean, a country code, a blood type, a gender or a coarse status is
-an equality map of your whole table, and is close to not encrypting the column at all.
-
-Two properties bound the damage, and both are enforced rather than merely intended:
-
-1. **Lookup keys are per scope.** Equality never leaks *across* tenants: the same address
-   in tenant A and tenant B produces two unrelated tokens, so a shared value never
-   discloses a cross-customer relationship your customers did not agree to.
-2. **The lookup key is never the encryption key, and never derived from it.** It comes
-   from a separate provider callback (`c:AshVault.KeyProvider.lookup_key/1`), is **not**
-   changed by `AshVault.rotate_key!/2`, and **is** destroyed by
-   `AshVault.destroy_keys!/2` under the same tombstone — so crypto-erasure remains total,
-   and a destroyed subject cannot have guesses confirmed about them afterwards.
-
-The second property is also the failure mode worth naming: a lookup key derived from the
-rotating data key would make every stored token stop matching the moment a scope rotated —
-silently, with no error anywhere, with `unique?` quietly no longer preventing duplicates,
-and with users unable to log in. `test/ash_vault/lookup_rotation_test.exs` is the
-regression guard.
-
-This is also why deterministic *encryption* is not the mechanism: it leaks the same
-equality, destroys the AEAD guarantee (a fixed GCM nonce leaks the XOR of two messages and
-the authentication subkey), and is reversible with the key, where an HMAC is one-way.
+Keep encryption randomized. A separate HMAC supports equality searches without
+reusing an AES-GCM nonce or giving the holder of a lookup key the ability to
+decrypt the ciphertext.
 
 See [Searchable fields](searchable-fields.md).
 
 ### Length leakage
 
-`encrypted_ssn` is nine-ish bytes long, and visibly so, in every backup. Where that
-matters, pad before encrypting.
+AshVault doesn't pad values. Even with the envelope and serialization overhead,
+ciphertext length can reveal differences in the length of the original values.
+If that matters for a field, pad values before encrypting them.
 
 ### Erasure is per scope, not per row
 
@@ -469,11 +426,11 @@ you need row-level erasure, the scope must be row-level — that is what the plu
 
 ### Renaming a resource invalidates its ciphertext
 
-The AAD contains `inspect(resource)`. Renaming `MyApp.User` to `MyApp.Accounts.User`
-changes the AAD, and every existing row of that resource then fails with
-`CiphertextIntegrityFailed`. This is a deliberate tradeoff — binding the resource is what stops
-cross-resource relocation — but it means a module rename is a data migration. Re-encrypt
-first, under the old module name, or keep the old name as the encrypted field's home.
+The AAD includes `inspect(resource)`. Renaming `MyApp.User` to
+`MyApp.Accounts.User` changes the AAD, so existing rows fail authentication
+with `CiphertextIntegrityFailed`. Keep the old module name for encrypted
+fields or plan a migration that decrypts under the old name and encrypts
+under the new one.
 
 ## Related
 

@@ -1,7 +1,7 @@
 # Operations
 
-Everything an operator needs: which provider to run, how to set it up, what to back up,
-what never to back up, the mix tasks, and how to read every error AshVault can produce.
+Keep the key store outside your database backups. Restoring PostgreSQL should
+bring back the encrypted rows without restoring a single key.
 
 ## Choosing a provider
 
@@ -9,13 +9,15 @@ what never to back up, the mix tasks, and how to read every error AshVault can p
 |---|---|---|---|---|
 | `AshVault.KeyProviders.Memory` | tests, a first look | process memory | **no** | no |
 | `AshVault.KeyProviders.Local` | single-node deployments, homelab, dev with persistence | files on disk | yes | **no** |
-| `AshVault.KeyProviders.OpenBao` | production, multi-node | OpenBao/Vault transit | yes | yes |
+| `AshVault.KeyProviders.OpenBao` | production, multi-node, searchable fields | OpenBao/Vault Transit with exportable keys | yes | yes |
+| `AshVault.KeyProviders.OpenBaoTransit` | applications that keep data keys inside OpenBao | OpenBao/Vault Transit with non-exportable keys | yes | yes |
 
-The requirement that actually decides this is: **the key store must be a different system
-from the database**. Not a different schema, not another table — a different system, with
-its own credentials, that a database restore cannot reach. `Local` satisfies that with a
-directory on another volume; `Memory` cannot (it forgets everything on restart, so in
-production it is not a key store, it is a countdown to total data loss).
+Give the key store its own credentials. With `Local`, mount a separate volume
+and exclude it from database snapshots. Keep `Memory` for tests and experiments.
+A restart loses every key it holds.
+
+For the network cost and feature differences between the two OpenBao providers,
+see [Choosing between the two OpenBao providers](threat-model.md#choosing-between-the-two-openbao-providers).
 
 ### `Memory`
 
@@ -157,7 +159,7 @@ provider is stateless — there is nothing to add to your supervision tree.
 
 In Kubernetes, use `auth: {:kubernetes, role: "..."}` in place of `:token`, and
 `cacertfile:` for a server certificate signed by a private CA. See
-[Running against OpenBao in Kubernetes](openbao-in-kubernetes.md).
+[Running against OpenBao in Kubernetes](../how-to/openbao-in-kubernetes.md).
 
 One-time operator setup, which mounts the KV-v2 engine that holds tombstones:
 
@@ -224,28 +226,20 @@ Semantics worth knowing:
 
 ## What to back up, and what never to back up
 
-**Back up the key store. Separately. Deliberately. With its own retention policy.**
+**Keep key backups separate from database backups.** With `Local`, exclude the
+key root from database dumps, snapshots and volume clones. With OpenBao, keep
+provider snapshots separate from PostgreSQL restores.
 
-**Never let the key store and the database land in the same backup, tarball, snapshot or
-volume clone.** If one restore brings back both, crypto-erasure is defeated and the
-library's central promise is void. For `Local` this means the key root is excluded from the
-database backup job *and* is not on a volume you snapshot with the database. For OpenBao it
-is automatic — the keys were never in PostgreSQL.
+A key backup taken before erasure can restore access to the encrypted data.
+Losing the only copy of the key store makes every encrypted field unreadable.
+Set a retention policy that accounts for both risks and document how long
+keys remain recoverable.
 
-This is a real, sharp tradeoff with no free answer:
+Test key recovery separately. Then restore the database alone and confirm
+you can still read an active tenant's data while an erased tenant still returns
+`KeyDestroyed`. See `test/acceptance/backup_restore_test.exs` for an example.
 
-* Keeping key backups makes erasure harder. Every retained copy of the key store can
-  resurrect a destroyed subject, so your key-backup retention window is the real lifetime
-  of a "destroyed" key.
-* Keeping no key backups makes data loss easy. Losing the key store destroys every
-  encrypted value in the database, permanently, with no recovery path.
-
-Decide which risk you are underwriting, write it down, and test the restore. Then test the
-*other* restore: database back, keys not — and confirm a destroyed scope stays destroyed.
-That is what `test/acceptance/backup_restore_test.exs` does, and it is the check that
-proves the deployment, not just the library.
-
-Also worth knowing: `Local` fsyncs every key file and every `meta.json` before renaming it
+`Local` fsyncs every key file and every `meta.json` before renaming it
 into place, but OTP offers no way to fsync a *directory* (`:file.open/2` on one returns
 `{:error, :eisdir}`), so directory-entry durability is left to the filesystem's own
 ordering. And overwrite-before-unlink guarantees nothing on CoW or log-structured media —
@@ -283,19 +277,21 @@ ash_vault.key_info=scope resource=MyApp.Accounts.Organization tenant=acme scope=
 MyApp.Vault: scope acme is active at key version 3 (3 version(s) retained).
 ```
 
-`status` is `active`, `not_minted` or `destroyed`. It is read-only in the strongest sense:
-it **never mints key material**. `current_key/1` mints version 1 on first use, so an unused
-scope is probed with `get_key/2` first and reported `not_minted` without creating anything.
-A destroyed scope exits 0 — a tombstone is a legitimate answer, not a failure.
+The task reports `active`, `not_minted` or `destroyed`. It probes with
+`get_key/2` before calling `current_key/1` so checking an unused scope won't
+create a key. A destroyed scope exits 0 because the tombstone confirms its state.
 
 ### `mix ash_vault.rotate`
 
-See [Rotation](rotation.md). Not destructive; old ciphertext keeps decrypting.
+[Rotation](rotation.md) changes the key for new writes. Older rows still
+decrypt. If OpenBao doesn't confirm a rotation, check the current version
+with `mix ash_vault.key_info` before retrying. The first request may have
+succeeded.
 
 ### `mix ash_vault.destroy_keys`
 
-See [Crypto-erasure](crypto-erasure.md). Requires typing the scope back; `--yes` does not
-skip that and there is no `--force`.
+[Crypto-erasure](crypto-erasure.md) requires you to type the scope back.
+`--yes` keeps this check in place. There is no `--force`.
 
 ### `mix ash_vault.backfill` and `mix ash_vault.verify`
 
