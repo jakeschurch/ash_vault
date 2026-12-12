@@ -46,6 +46,35 @@ defmodule AshVault.NativeAliasBackfillTest do
     assert lookup("lookup").id == record.id
   end
 
+  test "an explicit SQL NULL also clears the migration source, even from a stale record" do
+    record = create(%{source: "old"})
+    assert {:ok, %{done: 1}} = AshVault.Backfill.run(Doc, :token, options())
+
+    record
+    |> Ash.Changeset.for_update(:update, %{token: nil}, tenant: @tenant)
+    |> Ash.update!()
+
+    assert {:ok, %{done: 0}} = AshVault.Backfill.run(Doc, :token, options())
+
+    assert %{source: nil, encrypted_vault_token: nil, token_lookup: nil} =
+             Ash.read_one!(Doc, tenant: @tenant)
+  end
+
+  test "verification detects stale tokens on SQL NULL values" do
+    record = create(%{})
+
+    changeset =
+      record
+      |> Ash.Changeset.new()
+      |> Ash.Changeset.set_tenant(@tenant)
+      |> Ash.Changeset.force_change_attribute(:token_lookup, <<0::256>>)
+
+    assert {:ok, _} = Ash.DataLayer.update(Doc, changeset)
+
+    assert {:error, _, %{mismatches: [%{reason: :lookup_mismatch}]}} =
+             AshVault.Backfill.run(Doc, :token, options(verify?: true))
+  end
+
   defp create(input) do
     Doc
     |> Ash.Changeset.for_create(:create, Map.put(input, :org_id, @tenant), tenant: @tenant)

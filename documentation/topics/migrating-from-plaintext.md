@@ -1,11 +1,9 @@
 # Migrating from plaintext
 
-You have a `users.email` column full of plaintext and a production system reading and
-writing it. This is how you get it encrypted without a maintenance window and without a
-giant transaction.
-
-The shape is the standard four-phase online migration: **expand, backfill, cut over,
-contract**. Two rules govern the whole thing:
+This procedure migrates `users.email` in committed batches during a **maintenance
+window**. Pause application traffic, background jobs and all other readers and
+writers of that column before the rename. Keep them paused through verification.
+The old application expects `email` and the new one cannot read unfilled ciphertext.
 
 * **Schema migrations never need keys.** Adding `encrypted_email` is an ordinary Ash/Ecto
   migration.
@@ -19,7 +17,7 @@ contract**. Two rules govern the whole thing:
   tenants you are about to migrate.
 * You have decided on your scope. Changing it later re-keys everything.
 * You have a database backup taken *before* the migration, and you know it contains
-  plaintext. Contracting (step 5) does not remove plaintext from backups you already
+  plaintext. Contracting (step 6) does not remove plaintext from backups you already
   took; only key destruction can reach those, and it cannot — those rows were never
   encrypted. If your goal is to make *historical* plaintext unreadable, the migration is
   necessary but not sufficient: you also have to age out the backups that predate it.
@@ -50,7 +48,8 @@ attribute. The plaintext has to live under a different name until you drop it.
 > code instead. Same tradeoffs, different place to do the renaming. Everything below
 > assumes the rename.
 
-Deploy the migration on its own first. Nothing reads or writes the new column yet.
+Run the migration only after the old application has stopped using the table.
+If `email` was required, allow NULL in `legacy_email` before new inserts can resume.
 
 ## Step 2 — Deploy the transitional resource
 
@@ -73,7 +72,7 @@ defmodule MyApp.Accounts.User do
   attributes do
     uuid_primary_key :id
     attribute :org_id, :uuid, allow_nil?: false, public?: true
-    attribute :legacy_email, :string, public?: true
+    attribute :legacy_email, :string, sensitive?: true
     attribute :email, :string, public?: true
   end
 
@@ -93,21 +92,9 @@ end
 `mix ash_vault.backfill` and `mix ash_vault.verify` do not need `--from`. The verifier
 checks it names an attribute that still exists.
 
-> #### This deploy changes write behaviour {: .warning}
->
-> From this moment, writes to `:email` go through the vault and land in
-> `encrypted_email`. `legacy_email` stops being updated. Rows written from here on are
-> already encrypted; the backfill is only for the rows that predate this deploy.
->
-> If your application still reads `legacy_email` anywhere, those reads now see stale
-> values for newly-written rows. Move reads onto `:email` in this deploy or the one after,
-> and remember `:email` has to be loaded — it is a calculation:
->
-> ```elixir
-> MyApp.Accounts.User |> Ash.Query.load([:email]) |> Ash.read!(tenant: org.id)
-> ```
->
-> `decrypt_by_default [:email]` makes that automatic if you prefer.
+Run the migration tasks with this resource while regular traffic stays paused.
+The `:email` calculation reads only `encrypted_email` and returns nil on unfilled
+rows. New values written through `:email` leave the plaintext copy stale.
 
 ## Step 3 — Backfill
 
@@ -134,7 +121,7 @@ Every flag:
 mix ash_vault.backfill RESOURCE FIELD [options]
 
   --from ATTR          plaintext source attribute (default: the field's `backfill_from`)
-  --batch-size N       rows per committed transaction (default 500)
+  --batch-size N       positive number of rows per committed transaction (default 500)
   --tenant TENANT      required when the key scope is `:tenant`
   --all-tenants MFA    zero-arity Module.function/0 listing tenants
   --domain MODULE      Ash domain (inferred from `:ash_domains` when omitted)
@@ -177,11 +164,15 @@ nothing.
   no-op — and asserted so in the test suite by comparing ciphertext *bytes*, not merely
   "it still decrypts" (re-encrypting would produce a different nonce).
 * **Each batch is its own transaction.** The table is never wrapped in one.
+* **Each write is conditional.** The source must still match the selected value and
+  the target must still be NULL. In lookup mode the source is the ciphertext. If a
+  row changed, other rows in the batch may have committed. The task reports a conflict
+  without advancing the cursor. Stop the competing writer and retry the batch.
 * **Only the encrypted column is written** — plus the `<field>_lookup` token when the
   field is `searchable?: true`, because a row holding one without the other is a row that
   decrypts correctly and cannot be found. Both come from `AshVault.write_attributes/4`,
   the same function an ordinary create or update goes through. One `Ash.bulk_update/4`
-  per batch, with `authorize?: false` and `return_records?: false`.
+  per batch returns primary keys to detect skipped writes.
 * **Backfilled rows decrypt through the ordinary read path.** The context is built by the
   same `AshVault.Context.Builder.from_changeset/3` an ordinary write uses, from a real
   changeset over the real record, with the plaintext *field* name — so the AAD matches. A
@@ -194,7 +185,7 @@ If the provider goes away mid-run, the task stops at a batch boundary and prints
 command to resume:
 
 ```
-Stopped at a batch boundary. 1000 row(s) are committed; the rest are untouched.
+Stopped after 1000 row(s) in completed batches. Check for concurrent writes.
 Resume with:
 
     mix ash_vault.backfill MyApp.Accounts.User email --batch-size 500 --tenant acme --resume-from 4a1f...
@@ -233,14 +224,10 @@ One consequence worth stating outright, because it is visible in the data:
 
 #### `--lookup`
 
-`--lookup` is for the two cases where the ciphertext is already there and only the token
-is missing:
-
-* you added `searchable?: true` to a field that was **already** encrypted, so every
-  existing row has a NULL token;
-* you rotated the provider's lookup secret, so every existing token is stale. (`mix
-  ash_vault.rotate` deliberately does *not* touch tokens — if it moved them, every
-  existing row would silently stop being findable.)
+`--lookup` fills **missing** tokens after adding `searchable?: true` to a field
+that was already encrypted. It skips populated tokens, including stale ones.
+[Changing a lookup key](searchable-fields.md#changing-a-lookup-key) requires a
+separate coordinated rebuild.
 
 ```
 mix ash_vault.backfill MyApp.Accounts.User email --tenant acme --lookup
@@ -251,9 +238,9 @@ ciphertext is never rewritten. Like the ciphertext backfill it is idempotent and
 resumable with no state file — it selects only rows whose token `IS NULL` and whose
 ciphertext `IS NOT NULL`.
 
-It cannot be combined with `--verify` (one writes, the other writes nothing), and does
-not need to be: plain `--verify` checks the token column, reporting `lookup_missing` for
-a NULL token and `lookup_mismatch` for one that is not what a lookup computes.
+Run `--verify` separately while the source column exists. It checks the token column,
+reporting `lookup_missing` for an absent required token and `lookup_mismatch` for an
+unexpected token.
 
 It also **cannot repair a changed `normalize:`**. Changing `normalize:` on a populated
 column makes the ciphertext and the token disagree, and hashing the newly normalized
@@ -265,11 +252,11 @@ and after Step 6 there is no plaintext column left to re-encrypt from.
 
 When the field is `encrypt_nil?: false`, a `nil` source legitimately stores SQL NULL — so
 those rows would match the `IS NULL` filter forever. They are excluded with
-`source IS NOT NULL` and counted separately:
-
-```
-Backfilled 1988 row(s) of MyApp.Accounts.User.email in 4 batch(es) (2.38s), 12 row(s) skipped (nil source, `encrypt_nil?: false`).
-```
+`source IS NOT NULL`. An explicit clear through the encrypted field also clears
+the declared `backfill_from` source. That source must allow NULL. A source passed
+only as `--from` is unknown to ordinary writes, so never rerun such a migration
+after writes resume without first reconciling clears. For rows cleared on earlier
+versions, reconcile the legacy source before running the new backfill.
 
 ### Dry run first
 
@@ -306,12 +293,12 @@ offending primary keys with a reason:
 | --- | --- |
 | `not_backfilled` | the encrypted column is still NULL |
 | `value_mismatch` | it decrypts, to something other than the (normalized) plaintext column |
+| `normalization_failed` | a searchable value could not be normalized or compared |
 | `decrypt_failed` | it does not decrypt at all |
 | `lookup_missing` | `searchable?` field, ciphertext present, token NULL — the row is invisible to `filter_by` |
 | `lookup_mismatch` | the stored token is not the one a lookup computes for this value |
 
-Run `--sample 0` at least once per tenant before you contract. It is the last cheap check
-you get.
+Run `--sample 0` for every tenant before resuming traffic. Investigate every mismatch.
 
 ## Step 5 — Cut over
 
@@ -327,8 +314,11 @@ Move every reader and writer onto `:email`. Delete any code still touching
 > you are confident the key provider is production-ready — because from here on, losing
 > the key store means losing the data.
 >
-> Until step 6, the plaintext column is still there. **That is your rollback.** It is the
-> only one you get.
+> Before resuming traffic, you can revert the resource and rename the original column
+> back. After writes resume, the plaintext can be stale. A rollback then requires
+> reconciling all intervening writes first.
+
+Resume traffic only once all clients use the encrypted field and verification passed.
 
 Watch for a while. Specifically watch for `MissingScope` from anything that reads or writes
 without a tenant — background jobs and mix tasks are the usual offenders, and they will not
@@ -378,11 +368,10 @@ no plaintext source for MyApp.Accounts.User.email. Pass `--from ATTR`, or declar
 `ProviderUnavailable`. Nothing was written. Fix the provider and re-run; the task is
 idempotent.
 
-**Verification fails on some rows.** Those rows' ciphertext does not match their plaintext.
-Do **not** contract. The plaintext is still authoritative — investigate which rows and why
-(a concurrent write during the backfill is the usual answer, and a re-run will not fix them
-because their encrypted column is no longer NULL). The blunt remedy is to null out the
-encrypted column for the affected primary keys and re-run the backfill for them.
+**Verification fails on some rows.** Keep traffic paused and preserve both copies.
+Determine which value is current from the write history before repairing the row.
+Never clear ciphertext just to force another backfill. Reconcile the affected rows,
+then run full verification again before proceeding.
 
 **A read after cut-over raises `MissingScope`.** Something is reading without a tenant. See
 [Tenant-scoped encryption](tenant-scoped-encryption.md).

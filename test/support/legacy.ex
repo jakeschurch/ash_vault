@@ -196,6 +196,8 @@ defmodule AshVault.Test.LegacySearchUser do
       searchable?: true,
       normalize: :downcase_trim,
       backfill_from: :legacy_email
+
+    encrypt :handle, searchable?: true, normalize: :downcase, backfill_from: :legacy_handle
   end
 
   ets do
@@ -206,6 +208,8 @@ defmodule AshVault.Test.LegacySearchUser do
     uuid_primary_key :id
     attribute :legacy_email, :string, public?: true
     attribute :email, :string, public?: true
+    attribute :legacy_handle, :ci_string, public?: true
+    attribute :handle, :ci_string, public?: true
   end
 
   actions do

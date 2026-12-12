@@ -69,6 +69,93 @@ defmodule Mix.Tasks.AshVault.BackfillSearchableTest do
     |> Ash.update!()
   end
 
+  defp interleave(event, writer) do
+    ref = make_ref()
+    on_exit(fn -> :telemetry.detach(ref) end)
+
+    :ok =
+      :telemetry.attach(
+        ref,
+        [:ash_vault, event, :stop],
+        fn _, _, _, _ ->
+          :telemetry.detach(ref)
+          writer.()
+        end,
+        nil
+      )
+  end
+
+  test "a changed source stops the batch and a retry reads the new value" do
+    [row] = seed!(LegacySearchUser, ["previous"])
+    interleave(:encrypt, fn -> force!(row, :legacy_email, "latest") end)
+
+    assert {:error, error, %{done: 0, resume_from: nil}} =
+             Backfill.run(LegacySearchUser, :email, tenant: @tenant)
+
+    assert Exception.message(error) =~ "changed during backfill"
+    refute inspect(error) =~ "previous"
+    assert [%{legacy_email: "latest", encrypted_email: nil}] = rows(LegacySearchUser)
+    assert {:ok, %{done: 1}} = Backfill.run(LegacySearchUser, :email, tenant: @tenant)
+    assert decrypted(LegacySearchUser) == ["latest"]
+  end
+
+  test "lookup-only updates compare the ciphertext even if the token stays empty" do
+    seed!(LegacySearchUser, ["previous", "latest"])
+    assert {:ok, _} = Backfill.run(LegacySearchUser, :email, tenant: @tenant)
+    [row, other] = rows(LegacySearchUser)
+    row = force!(row, :email_lookup, nil)
+    interleave(:decrypt, fn -> force!(row, :encrypted_email, other.encrypted_email) end)
+
+    assert {:error, error, %{done: 0}} =
+             Backfill.run(LegacySearchUser, :email, tenant: @tenant, lookup?: true)
+
+    assert Exception.message(error) =~ "changed during backfill"
+    assert Enum.find(rows(LegacySearchUser), &(&1.id == row.id)).email_lookup == nil
+  end
+
+  test "rejects invalid batch sizes before requesting a key" do
+    for n <- [0, -1, 1.5, false] do
+      assert {:error, error} =
+               Backfill.run(LegacySearchUser, :email, tenant: @tenant, batch_size: n)
+
+      assert Exception.message(error) =~ "--batch-size"
+    end
+
+    assert {:error, :not_found} = Memory.get_key(@tenant, 1)
+  end
+
+  test "verification needs no update action and does not mint the first key" do
+    assert {:ok, %{checked: 0}} =
+             Backfill.run(LegacySearchUser, :email,
+               tenant: @tenant,
+               verify?: true,
+               action: :missing
+             )
+
+    assert {:error, :not_found} = Memory.get_key(@tenant, 1)
+  end
+
+  test "verification compares normalized ci_string values and their tokens" do
+    LegacySearchUser
+    |> Ash.Changeset.for_create(:create, %{legacy_handle: "MiXeD"}, tenant: @tenant)
+    |> Ash.create!()
+
+    assert {:ok, %{done: 1}} = Backfill.run(LegacySearchUser, :handle, tenant: @tenant)
+
+    assert {:ok, %{checked: 1, mismatches: []}} =
+             Backfill.run(LegacySearchUser, :handle, tenant: @tenant, verify?: true)
+  end
+
+  test "verification detects stale tokens on encrypted nil values" do
+    seed!(LegacySearchUser, [nil])
+    assert {:ok, %{done: 1}} = Backfill.run(LegacySearchUser, :email, tenant: @tenant)
+    [row] = rows(LegacySearchUser)
+    force!(row, :email_lookup, <<0::256>>)
+
+    assert {:error, _, %{mismatches: [%{reason: :lookup_mismatch}]}} =
+             Backfill.run(LegacySearchUser, :email, tenant: @tenant, verify?: true)
+  end
+
   describe "an ordinary backfill of a searchable field" do
     test "writes the lookup token in the same batch as the ciphertext" do
       seed!(LegacySearchUser, ["Jake@Example.COM", "b@example.com"])
