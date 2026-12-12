@@ -635,14 +635,9 @@ end
 
 defmodule AshVault.Test.EtsNonBinaryScopeDoc do
   @moduledoc """
-  A searchable resource whose vault's `AshVault.Scope` returns a non-binary.
-
-  It exists for one regression. `AshVault.Lookup.field_key/3` used to call
-  `scope.resolve!/1` directly rather than going through
-  `AshVault.Vault.Runtime.resolve_scope!/3`, so the binary-scope invariant failed here as
-  a bare `ArgumentError` out of the provider's own `validate_scope!/1` — a wrong-shaped
-  error escaping a non-bang `Ash.read/2` — instead of the `AshVault.Errors.InvalidScope`
-  every other path in the library raises.
+  Test a searchable field whose scope resolver returns a non-binary.
+  The lookup must go through `AshVault.Vault.Runtime.resolve_scope!/3` so
+  `Ash.read/2` reports `AshVault.Errors.InvalidScope` before the provider runs.
   """
 
   use Ash.Resource,

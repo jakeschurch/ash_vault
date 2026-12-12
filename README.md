@@ -1,28 +1,25 @@
 # AshVault
 
-Per-tenant encrypted attributes for [Ash](https://ash-hq.org) resources, with
-cryptographic erasure.
+AshVault encrypts attributes on [Ash](https://ash-hq.org) resources. You write
+`email` through Ash and read it back as a string. PostgreSQL stores the ciphertext
+in `encrypted_email`. By default each tenant has its own keys.
 
-AshVault replaces an attribute with an encrypted column plus a decrypt calculation, so
-writes and reads look exactly like ordinary Ash while the database only ever holds
-ciphertext. Keys live in an external provider — filesystem or OpenBao — addressed by a
-*scope*, which is the Ash tenant by default.
+Say you delete a customer's rows on Tuesday and restore Monday's backup on Friday.
+The rows come back. If you also destroyed that tenant's keys, the restored values
+stay unreadable. Other tenants can still read their data.
 
-## The motivating property
+That only works if you keep keys out of database backups. The key provider records
+a **tombstone** when you destroy a scope so a later write can't recreate its keys.
 
-A customer asks to be deleted. You delete the rows. Six weeks later you restore last
-month's backup for an unrelated reason, and they are back — not through carelessness, but
-because a backup is supposed to contain the state of the database at that time, and that
-state included their data. `DELETE` cannot reach backwards into a tarball. Encryption can,
-if the keys live somewhere the restore does not: destroy that customer's key and every
-copy of their ciphertext — in the live database, in every snapshot, WAL archive, logical
-dump and stolen replica that already exists — becomes permanently undecryptable, while
-every other customer's rows in the very same tables keep decrypting normally. That is the
-one property AshVault is built around, and the reason the key provider records a
-**tombstone** rather than merely deleting: a destroyed scope must never be silently
-re-created by the next write.
+[Getting started](documentation/tutorials/getting-started.md) walks through setup
+and migrations. The [example app](https://github.com/jakeschurch/ash_vault/tree/main/example)
+runs a backup, erasure and restore against PostgreSQL.
 
 ## Example
+
+This example uses the Local provider and the organization ID as the tenant.
+Configure the key directory and supervise `MyApp.Vault.child_specs()` as shown in
+[Getting started](documentation/tutorials/getting-started.md).
 
 ```elixir
 defmodule MyApp.Vault do
@@ -44,6 +41,11 @@ defmodule MyApp.Accounts.User do
     decrypt_by_default [:email]
   end
 
+  postgres do
+    table "users"
+    repo MyApp.Repo
+  end
+
   multitenancy do
     strategy :attribute
     attribute :org_id
@@ -63,7 +65,8 @@ defmodule MyApp.Accounts.User do
 end
 ```
 
-Write and read as usual:
+Pass the tenant when you create a user. The `decrypt_by_default` option loads
+`email` on reads. Load `ssn` explicitly when you need it.
 
 ```elixir
 user =
@@ -73,21 +76,26 @@ user =
   )
   |> Ash.create!()
 
-user.email
+MyApp.Accounts.User
+|> Ash.get!(user.id, tenant: org.id)
+|> Map.fetch!(:email)
 #=> "ada@example.com"
 ```
 
-What is actually in the column:
+Check the stored value for that user. The first three bytes identify a version 1
+AshVault envelope.
 
 ```elixir
-%{rows: [[blob]]} = MyApp.Repo.query!("SELECT encrypted_email FROM users LIMIT 1")
+%{rows: [[blob]]} =
+  MyApp.Repo.query!("SELECT encrypted_email FROM users WHERE id = $1", [Ecto.UUID.dump!(user.id)])
 
 <<"AV", 1::8, _rest::binary>> = blob
 String.contains?(blob, "ada@example.com")
 #=> false
 ```
 
-And erasure:
+**Only run this on a disposable tenant.** Erasure is irreversible and affects every
+resource that shares the scope, including contacts or other records using the same keys.
 
 ```elixir
 :ok = AshVault.destroy_keys!(MyApp.Vault, org.id)
@@ -96,42 +104,32 @@ Ash.read(MyApp.Accounts.User, tenant: org.id)
 #=> {:error, %Ash.Error.Invalid{errors: [%AshVault.Errors.KeyDestroyed{}]}}
 ```
 
-The row is still there. It is unreadable, in the live database and in every backup, for
-good.
+## Choosing a key provider
 
-## What it gives you
+| Provider | Use it for | Where the keys live |
+|---|---|---|
+| `AshVault.KeyProviders.Memory` | Tests | In the provider process. A restart loses the keys. |
+| `AshVault.KeyProviders.Local` | A single node | Files on a separate volume, outside database snapshots. |
+| `AshVault.KeyProviders.OpenBao` | Multiple nodes with local encryption | OpenBao Transit exports key bytes to the application. |
+| `AshVault.KeyProviders.OpenBaoTransit` | Keys that must stay in OpenBao | Transit encrypts and decrypts each value on the server. |
 
-* **AES-256-GCM** with a fresh nonce per value, and a versioned self-describing envelope
-  carrying the cipher id and the key version.
-* **Ciphertext bound to `scope | resource | field`** through AEAD associated data, so a
-  blob cannot be relocated between tenants, resources or columns — it fails
-  authentication instead of silently decrypting into the wrong place.
-* **Rotation without re-encryption.** The envelope names the key version that opens it, so
-  rotating a scope's key is one API call and touches no rows.
-* **Per-scope cryptographic erasure**, with tombstones that fail closed.
-* **A distinguishable error taxonomy.** `KeyDestroyed`, `KeyNotFound`,
-  `ProviderUnavailable`, `CiphertextIntegrityFailed`, `KeySizeMismatch` are different errors
-  because the correct human response to each is different. An outage never looks like
-  erasure; erasure never looks like tampering.
-* **Operator tooling**: `mix ash_vault.backfill`, `.verify`, `.key_info`, `.rotate`,
-  `.destroy_keys`, `.local.init`.
-* **Pluggable everything** — key provider, cipher, envelope, scope, rotation policy — each
-  a small behaviour with a documented contract and a shared test suite.
+Use `AshVault.Ciphers.OpenBaoTransit` with the non-exporting provider. Each value
+requires network requests, so load only the fields you need. Searchable fields
+require a provider that supplies lookup keys.
 
-## Providers
+## Working with encrypted fields
 
-| Provider | When to use it | Key store | Survives restart | Multi-node | Setup |
-|---|---|---|---|---|---|
-| `AshVault.KeyProviders.Memory` | tests, and only tests | process memory | **no** | no | add to your supervision tree |
-| `AshVault.KeyProviders.Local` | single-node deployments, homelab, dev with persistence | files on disk, mode 0600 | yes | **no** | `mix ash_vault.local.init <root>` |
-| `AshVault.KeyProviders.OpenBao` | production, multi-node | OpenBao/Vault transit | yes | yes | `AshVault.KeyProviders.OpenBao.setup/0` |
-
-The requirement that decides this: **the key store must be a different system from the
-database**, so a database restore cannot restore keys. `Local` satisfies it with a
-directory on another volume, excluded from the database backup job. `Memory` cannot —
-it forgets everything on restart, so in production it is not a key store, it is a
-countdown to total data loss. `OpenBao` is the answer for anything with more than one
-node, or anything where losing a disk should not lose every customer's data.
+* **Reads and writes.** AES-256-GCM uses a fresh nonce for each write. The scope,
+  resource and field are authenticated with the ciphertext. Moving a value to
+  another tenant or field breaks authentication.
+* **Search.** Set `searchable? true` for equality lookups and `unique? true` for a
+  unique index on the lookup token. Anyone with the database can see which rows
+  share a value within a scope. You can't sort or filter the decrypted calculation.
+* **Rotation.** Each envelope records its cipher and key version. Rotation changes
+  the key for new writes. Existing rows still use the recorded version.
+* **Failures.** A destroyed key, a missing key, an unavailable provider and a failed
+  integrity check need different responses. See [Operations](documentation/topics/operations.md)
+  for the error types and recovery steps.
 
 ## Installation
 
@@ -151,51 +149,36 @@ end
 [import_deps: [:ash, :ash_postgres, :ash_vault]]
 ```
 
-Then follow [Getting started](documentation/tutorials/getting-started.md) — pick a
-provider, define a vault, add `ash_vault` to a resource, and confirm the column holds
-ciphertext.
-
 ## Documentation
 
-**Tutorial**
+* [Getting started](documentation/tutorials/getting-started.md) and
+  [running OpenBao in Kubernetes](documentation/how-to/openbao-in-kubernetes.md)
+* [Architecture](documentation/topics/architecture.md),
+  [tenant scopes](documentation/topics/tenant-scoped-encryption.md) and
+  [using two vaults](documentation/topics/two-vaults.md)
+* [Migrating plaintext](documentation/topics/migrating-from-plaintext.md) or
+  [moving existing encrypted fields](documentation/topics/legacy-expand.md)
+* [Searchable fields](documentation/topics/searchable-fields.md),
+  [MACs](documentation/topics/key-purposes-and-macs.md),
+  [macaroons](documentation/topics/macaroons.md) and
+  [credential rotation](documentation/topics/macaroon-rotation.md)
+* [Key rotation](documentation/topics/rotation.md),
+  [crypto-erasure](documentation/topics/crypto-erasure.md) and
+  [operations](documentation/topics/operations.md)
 
-* [Getting started](documentation/tutorials/getting-started.md)
+You can supply your own [key provider](documentation/how-to/writing-a-key-provider.md),
+[cipher](documentation/how-to/writing-a-cipher.md), [scope](documentation/how-to/writing-a-scope.md)
+or [rotation policy](documentation/how-to/writing-a-rotation-policy.md).
+The design notes cover [Cloak.Vault](documentation/adr/0001-no-cloak-vault.md)
+and [error handling](documentation/adr/0002-distinguishable-crypto-errors.md).
 
-**Topics**
+## Limits
 
-* [Architecture](documentation/topics/architecture.md) — the five layers, the envelope, the AAD, `AshVault.Context`
-* [Tenant-scoped encryption](documentation/topics/tenant-scoped-encryption.md) — how a tenant becomes a key
-* [Rotation](documentation/topics/rotation.md) — rotation vs re-encryption vs erasure
-* [Crypto-erasure](documentation/topics/crypto-erasure.md) — the guarantee, the tombstone, the checklist
-* [Migrating from plaintext](documentation/topics/migrating-from-plaintext.md) — expand / backfill / cut over / contract
-* [Searchable fields](documentation/topics/searchable-fields.md) — opt-in equality lookups and their disclosure tradeoff
-* [Threat model](documentation/topics/threat-model.md) — including the non-goals
-* [Operations](documentation/topics/operations.md) — providers, backups, mix tasks, every error
-
-**How-to**
-
-* [Writing a key provider](documentation/how-to/writing-a-key-provider.md)
-* [Writing a cipher](documentation/how-to/writing-a-cipher.md)
-* [Writing a scope](documentation/how-to/writing-a-scope.md)
-* [Writing a rotation policy](documentation/how-to/writing-a-rotation-policy.md)
-
-**Design decisions**
-
-* [ADR 0001 — AshVault does not build on `Cloak.Vault`](documentation/adr/0001-no-cloak-vault.md)
-
-## What it does not do
-
-Read [the threat model](documentation/topics/threat-model.md) before promising anyone
-anything. In short, AshVault does not defend against a compromised application process
-(plaintext is in BEAM memory whenever it is encrypted or decrypted), does not erase
-plaintext that already escaped through logs, warehouses, CDC streams or integrations, does
-not hide metadata or ciphertext length, and performs no authorization of its own —
-`Ash.Policy.Authorizer` and field policies do that.
-
-It also cannot filter or sort on an encrypted field: randomized AEAD ciphertext supports
-neither, and the decrypt calculation is `filterable?: false, sortable?: false`. For equality
-searches, set `searchable? true` to generate a lookup column and a read action. Add
-`unique? true` to enforce uniqueness on the lookup column.
+Ash policies control who can read a field. The application sees plaintext during
+encryption and decryption. A compromised process can see it too. Encryption leaves
+metadata and ciphertext length visible, and erasure can't remove plaintext already
+copied to logs, exports or downstream services. Review the
+[threat model](documentation/topics/threat-model.md) before deployment.
 
 ## Development
 
@@ -206,9 +189,10 @@ mix test.all          # adds the :postgres and :openbao suites
 mix docs
 ```
 
-The `:postgres` and `:openbao` suites need a PostgreSQL on `localhost:5432` and an OpenBao
-on `http://127.0.0.1:8200`; both are excluded by default so `mix test` is green without
-them.
+`mix test` runs without services. For `mix test.all`, start PostgreSQL on
+`localhost:5432` and OpenBao on `127.0.0.1:8200` with stock Transit at `transit`
+and the initialized retirement plugin at `ashvault-transit`. Run one PostgreSQL
+suite at a time because the restore tests recreate the test database.
 
 ## License
 

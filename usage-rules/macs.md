@@ -1,11 +1,10 @@
 # MACs (signing and verification)
 
-For API keys or bearer tokens naming a record, use a `macaroon` instead
-(`usage-rules/macaroons.md`). It is built on this keyring.
+Use a MAC to authenticate bytes in a signed URL, opaque token or record reference.
+For a bearer token that identifies a record, see `usage-rules/macaroons.md`.
 
-A vault can also authenticate bytes, for signed URLs, opaque tokens and unforgeable record
-references. MACs use their own `:mac` keyring per scope (never the data key, never the lookup
-key), so rotating one never moves the others. Erasure (`destroy!/1`) destroys all of them.
+Each scope has a separate `:mac` keyring. Rotating it leaves the data and lookup
+keys alone. Erasing the scope with `destroy!/1` destroys all three.
 
 ```elixir
 ctx = %AshVault.Context{

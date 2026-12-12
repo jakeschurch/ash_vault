@@ -1,52 +1,35 @@
 defmodule AshVault.Errors.SerializationFailed do
   @moduledoc """
-  Raised when a value could not be dumped to (or cast back from) its embedded
-  representation while being encrypted or decrypted.
-
-  Lives in its own file rather than in `AshVault.Errors` because the crypto core owns
-  that module; this error belongs to the Ash extension layer.
+  Raised when an Ash type can't convert a field to its embedded representation
+  for encryption or cast it back after decryption.
 
   ## The `:reason` field is redacted
 
-  `:reason` is the raw return of `Ash.Type.dump_to_embedded/3` or
-  `Ash.Type.cast_from_embedded/3`, tagged with which callback produced it. That return is
-  **type-controlled**: every built-in Ash type returns a bare `:error` or
-  `{:error, index: 0}`, but the `Ash.Type` contract permits
-  `{:error, message: "...", value: value}` — and a custom type that takes that option puts
-  the rejected value, which for AshVault is plaintext, into an `Ash.Error` that gets
-  logged, rendered and shipped to APM.
+  A custom type can include the rejected plaintext in its error or even in
+  the message. `exception/1` redacts the result of `Ash.Type.dump_to_embedded/3`
+  or `Ash.Type.cast_from_embedded/3` before storing it. Both `inspect/1` and
+  Ash's error aggregation read the struct directly.
 
-  So `exception/1` rewrites `:reason` before it is ever stored on the struct — not in
-  `message/1`, because `inspect(error)` and Ash's own error aggregation read the struct
-  directly. The rewrite is an **allowlist**: the tuple/list/map *shape* is preserved,
-  keyword and map *keys* are preserved verbatim, and every leaf value survives only if it
-  is an atom or an integer. Anything else — binaries, floats, structs, nested data — is
-  replaced by `{:redacted, kind}`, which records what was dropped without recording it.
-
-  That keeps the whole diagnostic the task of debugging a custom type actually needs:
+  The reason keeps the callback name and the shape of lists and tuples. A map
+  keeps its shape only if every key is an atom or integer. Otherwise the whole
+  map becomes `{:redacted, :map}`. Only atom and integer values survive.
+  Structs, other values and deeply nested terms become `{:redacted, kind}`.
 
       {:dump_to_embedded, :error}
       {:dump_to_embedded, {:error, [index: 0]}}
       {:cast_from_embedded, {:error, [field: :email, message: {:redacted, :binary}]}}
 
-  The one deliberate loss is `:message`. A custom type is free to write
-  `{:error, message: "bad SSN: \#{value}"}`, so a message is as untrustworthy as a
-  `:value`, and truncating it would still leak a prefix — which, for a short secret, is
-  the whole secret. The error already carries `:resource`, `:field` and `:type`, so the
-  operator knows exactly which type module to look at; read its message there, against a
-  value you are allowed to see.
+  Even a short excerpt of a message can disclose the whole value. Use
+  `:resource`, `:field` and `:type` to locate the callback and reproduce the
+  error with a value you're allowed to see.
   """
 
   use Splode.Error, fields: [:resource, :field, :type, :reason], class: :invalid
 
-  # Beyond this depth the shape has stopped being diagnostic and has started being a
-  # place to hide a payload.
   @max_depth 6
 
   @doc """
-  Build the error, redacting `:reason` so no type-controlled value is retained.
-
-  See the moduledoc for exactly what survives.
+  Redact `:reason` before storing it on the error struct.
   """
   @impl true
   def exception(opts) do
@@ -65,10 +48,7 @@ defmodule AshVault.Errors.SerializationFailed do
   defp update_reason(opts), do: opts
 
   @doc """
-  Redact a raw `Ash.Type` callback return down to its shape.
-
-  Exposed so the sanitizer can be tested directly, and so anywhere else that wants to
-  put a type-controlled term in an operator-facing place can reuse the same rule.
+  Keep the diagnostic shape of an `Ash.Type` callback result as described above.
   """
   @spec redact_reason(term()) :: term()
   def redact_reason({callback, term}) when callback in [:dump_to_embedded, :cast_from_embedded] do

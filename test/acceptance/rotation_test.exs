@@ -1,14 +1,12 @@
 defmodule AshVault.Acceptance.RotationTest do
   @moduledoc """
-  TEST_HARNESS_SPEC §28 — the rotation acceptance test.
+  Test rotation with Local and OpenBao (TEST_HARNESS_SPEC §28).
 
-  Every version assertion decodes the **raw column bytes** with `AshVault.Envelope.decode/1`.
-  Inferring the key version from "decryption succeeded" would pass even if `rotate!/1` did
-  nothing at all, which is precisely the bug this test exists to catch.
+  Check key versions in the stored envelope. Successful decryption alone
+  wouldn't catch a rotation that left the current key unchanged.
 
-  Parameterized over the two real key providers, for the same reason §27 is: `Memory`'s
-  versions live only in the test process. Tenant ids are freshly generated per run so the
-  final `destroy` cannot poison a later run against the long-lived OpenBao dev server.
+  Use fresh tenant IDs so erasure on a persistent OpenBao dev server can't
+  affect the next run.
   """
 
   use ExUnit.Case, async: false

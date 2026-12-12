@@ -59,8 +59,7 @@ defmodule Example.Backup do
       System.cmd(
         "psql",
         [
-          # -X ignores the developer's ~/.psqlrc; ON_ERROR_STOP=1 makes a failed
-          # statement fail loudly rather than leaving a half-restored database.
+          # Ignore ~/.psqlrc and stop the restore on the first SQL error.
           "-X",
           "-q",
           "-v",

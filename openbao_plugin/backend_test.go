@@ -184,8 +184,8 @@ func TestTransitCompatibilityAndPurposeErasure(t *testing.T) {
 	assertAbsent(t, s, testName)
 }
 
-// controlledStorage changes timing/failure of the real SDK transaction; it does not
-// replace the SDK's commit conflict checks or rollback implementation.
+// controlledStorage controls timing and failures while the SDK handles commit
+// conflicts and rollback.
 type controlledStorage struct {
 	logical.Storage
 	beforeCommit     func()

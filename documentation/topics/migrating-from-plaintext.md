@@ -1,26 +1,21 @@
 # Migrating from plaintext
 
-This procedure migrates `users.email` in committed batches during a **maintenance
-window**. Pause application traffic, background jobs and all other readers and
-writers of that column before the rename. Keep them paused through verification.
-The old application expects `email` and the new one cannot read unfilled ciphertext.
+Schedule a **maintenance window** to migrate `users.email`. Pause application
+traffic, background jobs and any other readers or writers before you rename
+the column. Keep them paused through verification. The old application expects
+`email`, and the new one can't read rows that still lack ciphertext.
 
-* **Schema migrations never need keys.** Adding `encrypted_email` is an ordinary Ash/Ecto
-  migration.
-* **Data migrations always need keys.** The backfill needs the app runtime and a reachable
-  key provider, and it fails fast with `ProviderUnavailable` rather than writing half a
-  table.
+Adding `encrypted_email` is an ordinary Ash/Ecto schema migration. You only
+need keys when you run the backfill and verify the data. Run those steps with
+your application and key provider available.
 
 ## Before you start
 
-* The key provider is running and reachable, and `mix ash_vault.key_info` answers for the
-  tenants you are about to migrate.
-* You have decided on your scope. Changing it later re-keys everything.
-* You have a database backup taken *before* the migration, and you know it contains
-  plaintext. Contracting (step 6) does not remove plaintext from backups you already
-  took; only key destruction can reach those, and it cannot — those rows were never
-  encrypted. If your goal is to make *historical* plaintext unreadable, the migration is
-  necessary but not sufficient: you also have to age out the backups that predate it.
+* Check that `mix ash_vault.key_info` works for each tenant you're migrating.
+* Decide which scope to use. Changing it later requires re-encrypting the data.
+* Take a backup before the migration. That backup contains plaintext. Dropping
+  the old column in step 6 and destroying encryption keys can't erase plaintext
+  from older backups. Include those backups in your retention plan.
 
 ## Step 1 — Expand
 
@@ -146,40 +141,36 @@ mix ash_vault.backfill MyApp.Accounts.User email \
   --all-tenants MyApp.Accounts.list_tenant_ids/0 --batch-size 1000 --yes
 ```
 
-A failure in one tenant stops the run and names that tenant.
+If a tenant fails, the task stops and names it. Resume that tenant with
+`--tenant` and `--resume-from`. Then run `--all-tenants` again. Completed
+tenants take one scan and no writes.
 
-`--all-tenants` cannot be combined with `--resume-from`, and the task refuses the pair.
-A primary key is a keyset offset into *one* tenant's rows; applied to the others it is an
-arbitrary cut, and because the pending count skips the same prefix every tenant would
-report `done == total, remaining: 0` with rows left unencrypted. Resume the single tenant
-that failed with `--tenant`, then re-run `--all-tenants` with no `--resume-from` — the
-backfill is idempotent, so the tenants that already finished cost one scan and write
-nothing.
+The task rejects `--all-tenants` with `--resume-from`. The cursor is a primary
+key within one tenant. Applying it to every tenant could skip unencrypted
+rows while reporting zero remaining.
 
 ### What it guarantees
 
-* **Idempotent and resumable with no state file.** Rows are selected with
-  `encrypted_email IS NULL`, ordered by primary key, paged with a keyset (`pk > last_seen`)
-  rather than `OFFSET`. An encrypted row no longer matches the filter, so a second run is a
-  no-op — and asserted so in the test suite by comparing ciphertext *bytes*, not merely
-  "it still decrypts" (re-encrypting would produce a different nonce).
-* **Each batch is its own transaction.** The table is never wrapped in one.
+* **You can rerun the task without a state file.** Each page selects rows
+  where `encrypted_email IS NULL`, ordered by primary key (`pk > last_seen`).
+  Rows already encrypted drop out of the next run. The tests compare ciphertext
+  bytes across runs to catch an accidental rewrite with a fresh nonce.
+* **Each batch runs in its own transaction.** Earlier batches stay committed
+  if a later one fails.
 * **Each write is conditional.** The source must still match the selected value and
   the target must still be NULL. In lookup mode the source is the ciphertext. If a
   row changed, other rows in the batch may have committed. The task reports a conflict
   without advancing the cursor. Stop the competing writer and retry the batch.
-* **Only the encrypted column is written** — plus the `<field>_lookup` token when the
-  field is `searchable?: true`, because a row holding one without the other is a row that
-  decrypts correctly and cannot be found. Both come from `AshVault.write_attributes/4`,
-  the same function an ordinary create or update goes through. One `Ash.bulk_update/4`
-  per batch returns primary keys to detect skipped writes.
-* **Backfilled rows decrypt through the ordinary read path.** The context is built by the
-  same `AshVault.Context.Builder.from_changeset/3` an ordinary write uses, from a real
-  changeset over the real record, with the plaintext *field* name — so the AAD matches. A
-  backfill that hand-rolled its context would be one field name away from writing rows that
-  never decrypt again, which is why there is a test asserting exactly this.
-* **The provider is checked before the first batch.** An unreachable provider fails
-  immediately rather than half-writing the table.
+* **Searchable fields get both columns.** `AshVault.write_attributes/4` writes
+  ciphertext and, for a searchable field, the `<field>_lookup` token. Without
+  the token the row would decrypt but disappear from equality searches.
+  `Ash.bulk_update/4` returns primary keys so the task can detect skipped rows.
+* **Ordinary reads can decrypt the result.** The backfill builds a changeset
+  over each record and calls `AshVault.Context.Builder.from_changeset/3` with
+  the original field name. That produces the same associated data as a normal
+  write.
+* **The provider is checked before the first batch.** If it's unreachable,
+  the task stops with `ProviderUnavailable` before writing anything.
 
 If the provider goes away mid-run, the task stops at a batch boundary and prints the exact
 command to resume:
@@ -191,8 +182,8 @@ Resume with:
     mix ash_vault.backfill MyApp.Accounts.User email --batch-size 500 --tenant acme --resume-from 4a1f...
 ```
 
-`--resume-from` is an optimisation that skips re-scanning the committed prefix, never a
-correctness requirement: the `IS NULL` filter already makes a plain re-run correct.
+Use `--resume-from` to skip the batches that already committed. If you lost the
+cursor, rerun the original command. The `IS NULL` filter skips completed rows.
 
 ### Searchable fields
 
@@ -364,9 +355,9 @@ no plaintext source for MyApp.Accounts.User.email. Pass `--from ATTR`, or declar
 `encrypt :email, backfill_from: :legacy_email`.
 ```
 
-**The provider is unreachable.** The run stops before the first batch, with
-`ProviderUnavailable`. Nothing was written. Fix the provider and re-run; the task is
-idempotent.
+**The provider is unreachable.** Fix the connection and rerun the task. If the
+initial check failed, no rows were written. If the provider went down during
+the run, resume after the last completed batch.
 
 **Verification fails on some rows.** Keep traffic paused and preserve both copies.
 Determine which value is current from the write history before repairing the row.

@@ -108,27 +108,17 @@ end
 
 defmodule AshVault.Test.Backup do
   @moduledoc """
-  Real `pg_dump` / `psql` backup and restore of the `ash_vault_test` database, for the
-  §27 acceptance test.
+  Back up and restore the test database for the §27 acceptance test.
 
-  Both halves run the real `pg_dump` and `psql` from the dev shell (`nix develop`), against
-  the same host, port and credentials as `AshVault.Test.Repo` — no savepoints, no
-  in-transaction trickery. The dump used to be taken with `docker exec` into a hardcoded
-  container, which was a *different* server from the one the repo writes to: the dump came
-  back without the test's rows, or failed outright under `ASHVAULT_TEST_DB`.
-
-  It only ever names the database from `config/test.exs` — `ash_vault_test`, or whatever
-  `ASHVAULT_TEST_DB` overrides it to. Never `foundry_dev`.
+  Run `pg_dump` and `psql` from the dev shell against the same host, port,
+  database and credentials as `AshVault.Test.Repo`. The database defaults to
+  `ash_vault_test`. Set `ASHVAULT_TEST_DB` to isolate a run.
   """
 
-  # Read from the repo config rather than hardcoded, so `ASHVAULT_TEST_DB` moves the dump
-  # and the restore along with the rest of the harness.
   defp database do
     name = Application.get_env(:ash_vault, AshVault.Test.Repo)[:database]
 
-    # This harness TRUNCATEs — and, in `AshVault.Test.Backup`, DROPs — whatever this
-    # returns. The prefix check is the only thing standing between a mistyped
-    # `ASHVAULT_TEST_DB` and somebody's development database. It must never be relaxed.
+    # Restoring drops the database. Never relax the test database prefix check.
     unless is_binary(name) and String.starts_with?(name, "ash_vault_test") do
       raise "refusing to operate on #{inspect(name)}: the AshVault test harness only ever " <>
               "touches a database whose name starts with \"ash_vault_test\""

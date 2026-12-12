@@ -2,18 +2,12 @@ defmodule Mix.Tasks.Example.Demo do
   @shortdoc "Walk the whole AshVault story end to end, with narration."
 
   @moduledoc """
-  The runnable demonstration. Eight steps, in order:
+  Run the eight-step demo with two organizations and a disposable PostgreSQL database.
+  Compare raw SQL with Ash reads, check field policies, rotate a key and sign in by
+  encrypted email. The demo backs up both organizations before erasing A's keys.
 
-    1. two organizations, each with users and contacts
-    2. a raw SQL read of the encrypted columns — ciphertext only
-    3. the same rows through Ash — plaintext
-    4. a field policy denying a field, and a policy denying key rotation
-    5. rotate organization A's key; old rows keep their old key version
-    6. register and sign in by an **encrypted** email address
-    7. a `pg_dump` taken while A is healthy, then crypto-erase A
-    8. restore that dump — A's rows come back, and still cannot be decrypted
-
-  Step 8 is the reason the library exists. Everything before it is scaffolding.
+  Step 8 drops and recreates `ash_vault_example`. Restoring the dump brings back
+  A's ciphertext, but only B's data still decrypts.
 
       mix example.demo
       ASHVAULT_PROVIDER=local mix example.demo
@@ -39,16 +33,13 @@ defmodule Mix.Tasks.Example.Demo do
   @admin %{id: "admin", admin?: true}
   @staff %{id: "staff", admin?: false}
 
-  # Distinctive needles. If any of these ever turns up in a pg_dump the demo must be
-  # able to say so on the string alone, with no chance of a coincidental match against
-  # base64 or hex noise.
+  # Use strings that won't match the dump's hex or base64 output by accident.
   @a_email "ada@acme-needle.invalid"
   @a_phone "+1-555-0100-NEEDLE"
   @b_email "bob@beta-needle.invalid"
   @b_phone "+1-555-0200-NEEDLE"
 
-  # Registered in BOTH organizations, deliberately: the same address under two tenants is
-  # what shows the lookup token is per-scope.
+  # Register the same address twice to compare lookup tokens across tenants.
   @auth_email "ada@acme-needle.invalid"
 
   @impl Mix.Task
@@ -70,8 +61,6 @@ defmodule Mix.Tasks.Example.Demo do
 
     outro(org_a)
   end
-
-  # ── 0 ────────────────────────────────────────────────────────────────────────────
 
   defp banner do
     provider = Example.Vault.key_provider()
@@ -102,8 +91,6 @@ defmodule Mix.Tasks.Example.Demo do
     ])
   end
 
-  # ── 1 ────────────────────────────────────────────────────────────────────────────
-
   defp step_1_seed do
     step(1, "Two organizations, each with encrypted user and contact rows")
 
@@ -131,8 +118,6 @@ defmodule Mix.Tasks.Example.Demo do
 
     {org_a, org_b}
   end
-
-  # ── 2 ────────────────────────────────────────────────────────────────────────────
 
   defp step_2_raw_sql(org_a, org_b) do
     step(2, "Raw SQL, straight past Ash: what is actually on disk")
@@ -196,8 +181,6 @@ defmodule Mix.Tasks.Example.Demo do
     :ok
   end
 
-  # ── 3 ────────────────────────────────────────────────────────────────────────────
-
   defp step_3_ash_read(org_a, org_b) do
     step(3, "The same rows through Ash: plaintext, transparently")
 
@@ -219,8 +202,6 @@ defmodule Mix.Tasks.Example.Demo do
       "  row filter (Ash multitenancy) and the key scope (AshVault)."
     ])
   end
-
-  # ── 4 ────────────────────────────────────────────────────────────────────────────
 
   defp step_4_policies(org_a) do
     step(4, "Authorization and encryption composing, not competing")
@@ -270,8 +251,6 @@ defmodule Mix.Tasks.Example.Demo do
     ])
   end
 
-  # ── 5 ────────────────────────────────────────────────────────────────────────────
-
   defp step_5_rotate(org_a, org_b) do
     step(5, "Rotate org A's key: new writes move, old rows do not")
 
@@ -312,8 +291,6 @@ defmodule Mix.Tasks.Example.Demo do
       "  carries the key version, so every old row says which key decrypts it."
     ])
   end
-
-  # ── 6 ────────────────────────────────────────────────────────────────────────────
 
   defp step_6_sign_in(org_a, org_b) do
     step(6, "Register and sign in, by an email address that is encrypted at rest")
@@ -424,8 +401,6 @@ defmodule Mix.Tasks.Example.Demo do
     ])
   end
 
-  # ── 6 ────────────────────────────────────────────────────────────────────────────
-
   defp step_7_backup_and_erase(org_a, org_b) do
     step(7, "Take a backup while org A is healthy, then crypto-erase org A")
 
@@ -434,8 +409,7 @@ defmodule Mix.Tasks.Example.Demo do
 
     dump = Backup.dump!(dump_path)
 
-    # Positive controls first. "No plaintext in the dump" is a worthless claim about a
-    # dump that is empty, schema-only, or of the wrong database.
+    # An empty dump would also pass the plaintext checks.
     unless String.contains?(dump, org_a) and String.contains?(dump, org_b) do
       Mix.raise("The dump is missing a demo organization. Stopping before erasure and restore.")
     end
@@ -490,8 +464,6 @@ defmodule Mix.Tasks.Example.Demo do
 
     dump_path
   end
-
-  # ── 7 ────────────────────────────────────────────────────────────────────────────
 
   defp step_8_restore(dump_path, org_a, org_b) do
     step(8, "Restore the pre-erasure backup. The data comes back. The key does not.")
@@ -569,10 +541,8 @@ defmodule Mix.Tasks.Example.Demo do
     |> Map.fetch!(:id)
   end
 
-  # The tenant passed here is the organization id as a string — the same value the
-  # lifecycle actions on Organization are given. If the write path and the lifecycle
-  # action normalized the tenant differently they would address different keys, and
-  # step 6 would silently "pass" while erasing a key nobody ever wrote under.
+  # Writes and lifecycle actions must use the same organization ID. Otherwise
+  # the demo could erase a different scope from the one that holds the data.
   defp create_user!(org, name, email) do
     User
     |> Ash.Changeset.for_create(:create, %{org_id: org, name: name, email: email},

@@ -1,9 +1,8 @@
 # Macaroons (attenuable API tokens)
 
-A `macaroon` declares a bearer token that names one record of the resource (an API key,
-say). It is signed under the scope's `:mac` keyring. Any holder can narrow it with more
-caveats, offline, and cannot widen it again. Use it instead of hand-rolled API-key
-hashing or `Vault.mac!/2` token schemes.
+Use a `macaroon` for a bearer token tied to one record, such as an API key.
+The scope's `:mac` keyring signs it. Holders can add restrictions offline.
+They can't remove existing restrictions or grant themselves more access.
 
 ```elixir
 ash_vault do

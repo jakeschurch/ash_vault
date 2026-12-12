@@ -1,37 +1,32 @@
 # Searchable encrypted fields — implementation spec
 
-Supersedes the design sketch in `documentation/topics/searchable-fields.md` where they differ.
-That page describes the concept; this one is what to build.
+See [Searchable fields](../topics/searchable-fields.md) for how to use this
+feature. This document covers the storage and key contracts.
 
 ## The problem
 
-AES-GCM uses a fresh random nonce per write, so the same plaintext encrypts to different bytes
-every time. `WHERE encrypted_email = ?` never matches and a unique index on the column is
-meaningless. Login-by-email, "is this address taken", and dedupe are all impossible today.
+Encrypting the same email twice with AES-GCM produces different ciphertext
+because each write uses a fresh nonce. A unique index on `encrypted_email`
+would miss duplicates.
 
 ## The mechanism
 
-A second, deterministic column beside the ciphertext:
+Store a deterministic token next to the ciphertext.
 
     plaintext
       ├── AES-GCM → encrypted_email   (randomized, unsearchable)
       └── HMAC    → email_lookup      (deterministic, indexable)
 
-Query and constrain on `email_lookup`; decrypt `encrypted_email` only after finding the row.
+Query and constrain `email_lookup`. Decrypt `encrypted_email` after finding the row.
 
-## THE TRAP — read this before writing any code
+## Keep the lookup key independent of rotation
 
-**The lookup key MUST NOT be the rotating DEK, and MUST NOT be derived from it.**
+**Never derive the lookup key from a rotating data key.** After rotation, new
+tokens would stop matching stored tokens. Existing users couldn't sign in and
+the unique index would allow duplicates. Test a lookup across rotation as well
+as immediately after a write.
 
-If the lookup token is derived from the current encryption key, then `rotate_key!/2` changes
-every future token while every stored token still reflects the old key. Lookups for existing
-rows silently stop matching. Nothing errors. `unique?` stops preventing duplicates. Users
-cannot log in. This is a catastrophic, silent failure and it would pass every test that only
-checks "write then immediately read".
-
-Therefore:
-
-- The provider grows an optional callback:
+- Providers support lookups through an optional callback.
 
       @callback lookup_key(scope()) :: {:ok, binary()} | {:error, term()}
       @optional_callbacks lookup_key: 1

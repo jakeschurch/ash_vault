@@ -1,7 +1,7 @@
 defmodule AshVault.Vault do
   @moduledoc """
-  Defines a vault: the bundle of key provider, cipher, envelope, scope and rotation
-  policy that an application encrypts with.
+  Configure the key provider, cipher, envelope, scope and rotation policy for
+  your application.
 
       defmodule MyApp.Vault do
         use AshVault.Vault, key_provider: MyApp.KeyProvider
@@ -25,20 +25,19 @@ defmodule AshVault.Vault do
     * `:scope` — an `AshVault.Scope`, defaults to `AshVault.Scopes.AshTenant`
     * `:rotation_policy` — an `AshVault.RotationPolicy`, defaults to
       `AshVault.RotationPolicies.Manual`
-    * `:otp_app` — the OTP application whose config key this vault's key provider may be
-      configured under. Defaults to the application the vault module is compiled into,
-      which is almost always what you want; see below.
-    * `:cache` — wrap the key provider in `AshVault.KeyProviders.Cached`. **Defaults to
-      `false`** and should stay that way unless you mean it; see below.
+    * `:otp_app` — the OTP application to read provider configuration from.
+      Defaults to the application that compiles the vault.
+    * `:cache` — wrap the provider in `AshVault.KeyProviders.Cached`. Defaults
+      to `false`. Review the erasure guarantees below before enabling it.
 
-  The generated module is a thin set of delegations to `AshVault.Vault.Runtime`.
+  The generated functions delegate to `AshVault.Vault.Runtime`.
 
   ## MACs
 
-  Besides encrypting, a vault authenticates: `mac!/2` returns `{key_version, tag}` under
-  the scope's `:mac` keyring, `verify_mac!/4` checks one, and `rotate!(scope, purpose:
-  :mac)` rotates that keyring without touching the data keys. `destroy!/1` revokes every
-  tag the scope ever issued, because it destroys the `:mac` keyring with everything else.
+  `mac!/2` signs a payload with the scope's `:mac` keyring and returns
+  `{key_version, tag}`. Use `verify_mac!/4` to check the tag.
+  `rotate!(scope, purpose: :mac)` rotates only the MAC keyring.
+  `destroy!/1` destroys every keyring and revokes all tags for that scope.
 
       {version, tag} = MyApp.Vault.mac!("payload", ctx)
       :ok = MyApp.Vault.verify_mac!("payload", version, tag, ctx)

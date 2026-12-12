@@ -1,15 +1,9 @@
 defmodule Mix.Tasks.AshVault.BackfillSearchableTest do
   @moduledoc """
-  Back-filling a field that is `searchable?: true` as well as `backfill_from:`.
-
-  The combination used to write half a row. `encrypt_batch/2` called
-  `AshVault.encrypt_value/4` directly instead of `AshVault.write_attributes/4`, and
-  `write_batch/3` applied exactly one column, so a backfilled row got ciphertext and a
-  NULL `email_lookup`: unfindable through `AshVault.Query.filter_by/4`, its `unique?`
-  constraint unenforced, and — with a `normalize:` configured — holding the *raw* legacy
-  value where every ordinary write stores the normalized one. `verify` had no token check
-  at all, so it reported the row as correct, and the migration guide's next step drops the
-  plaintext column, making it permanent.
+  Backfill a searchable field from a legacy column. Check that the backfill
+  applies the same normalization as a regular write and stores both the
+  ciphertext and the lookup token. Verification must catch missing or stale
+  tokens before the operator drops the plaintext column.
   """
 
   use ExUnit.Case, async: false

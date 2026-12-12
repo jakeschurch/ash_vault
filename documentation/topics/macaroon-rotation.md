@@ -1,19 +1,18 @@
 # Macaroon rotation
 
-A long-lived bearer token placed in a consumer's configuration (a CI secret, a
-Kubernetes Secret) is the token nobody rotates. A `rotation` on a `macaroon` rotates
-them for you: it mints a successor before the current credential is due, delivers it,
-keeps both valid through an overlap, and revokes the predecessor only once consumers
-have demonstrably stopped using it.
+Add a `rotation` to a `macaroon` to replace credentials in CI or Kubernetes
+Secrets. AshVault mints a successor, delivers it to each consumer and keeps
+both credentials valid during the handoff. It waits for the old credential
+to go quiet before revoking it early.
 
-This is *credential* rotation: a new record and token per cycle. It is unrelated to
-[key rotation](rotation.md), which rotates the `:mac` key the tokens are signed under.
+Each cycle creates a new record and token. To rotate the `:mac` key that signs
+those tokens, see [Key rotation](rotation.md).
 
 ## Declaring it
 
 ```elixir
 defmodule MyApp.ServiceCredential do
-  use Ash.Resource, extensions: [AshVault, AshOban], ...
+  use Ash.Resource, extensions: [AshVault, AshOban]
 
   ash_vault do
     vault MyApp.Vault
@@ -56,7 +55,8 @@ defmodule MyApp.ServiceCredential do
 
   actions do
     create :issue_rotated do
-      accept [:expires_at, ...]
+      # Add the other attributes supplied by your rotation source.
+      accept [:expires_at]
     end
 
     update :revoke do
@@ -66,10 +66,9 @@ defmodule MyApp.ServiceCredential do
 end
 ```
 
-The DSL holds wiring only. What each credential grants, its lifetime, its quiet period
-and its consumers come from the **source** at runtime, as an
-`AshVault.Macaroon.Rotation.Spec`, because they are per credential: one service may
-rotate a dozen credentials with different consumers.
+The DSL names the source, delivery module and actions. At runtime the source
+returns an `AshVault.Macaroon.Rotation.Spec` for each credential. Credentials can
+have different grants, lifetimes, quiet periods and consumers.
 
 - `source` — an `AshVault.Macaroon.Rotation.Source`: lists the credentials to rotate and
   stores each one's `AshVault.Macaroon.Rotation.State` (ids and times only). A
@@ -87,25 +86,23 @@ rotate a dozen credentials with different consumers.
   evidence rotation trusts that consumers moved on.
 - `quiet_period` (3600) — the default; a spec may set its own.
 
-AshVault does not depend on AshOban. The generated rotate action is an ordinary generic
-action; schedule it with AshOban as above or with any scheduler, one node at a time.
-Policies apply: the scheduler's actor must be allowed to run it, and rotation runs
-issue, mint, read and revoke as that same actor.
+Run the generated generic action on one node at a time. You can use AshOban
+as shown above or your own scheduler. Allow the scheduler's actor to run the
+rotation action and the issue, mint, read and revoke actions it calls.
 
 ## The cycle
 
-Every reconcile, for each credential:
+Each time the action runs, it checks each credential.
 
-1. **Mint** when there is no current credential, the current one is at two thirds of
-   its lifetime (a constant: the alerts below assume it), or it is no longer valid
-   (revoked, expired, deleted), and nothing is pending. The token is staged; the row
-   becomes `pending`.
-2. **Distribute** the pending token to every consumer not yet holding it. Once all
-   have it, pending becomes current and current becomes `previous`. A consumer added
-   later is handed the current token.
-3. **Retire** the previous credential once its `last_used_at` has been quiet for the
-   quiet period since it was superseded. One still in use is kept (`in_use`) and
-   simply expires at the end of its lifetime: the overlap is the last third.
+1. **Mint** if nothing is pending and the current credential is missing, revoked,
+   expired or two thirds of the way through its lifetime. AshVault stages the
+   token and marks the row `pending`. The alerts below assume this timing.
+2. **Distribute** the pending token to consumers that still need it. Once they
+   all have it, the pending credential becomes current and the old one becomes
+   `previous`. A consumer added later gets the current token.
+3. **Retire** the previous credential after a full quiet period since the
+   handoff or its last use, whichever was later. If consumers still use it,
+   the status is `in_use` and it can expire naturally.
 
 | Failure | Effect |
 |---|---|
@@ -148,30 +145,33 @@ Two timing rules:
 
 ## Metrics and alerts
 
-The telemetry events are listed in `AshVault.Macaroon.Rotation`. With
-`Telemetry.Metrics` (tag `:rotation` is the source's ref):
+`AshVault.Macaroon.Rotation` emits a status event for each credential.
+Use the source's reference as the `:rotation` tag in `Telemetry.Metrics`.
 
 ```elixir
-last_value("my_app.rotation.expires_in.seconds",
-  event_name: [:ash_vault, :macaroon, :rotation, :status],
-  measurement: :expires_in, tags: [:rotation]),
-last_value("my_app.rotation.rotate_in.seconds",
-  event_name: [:ash_vault, :macaroon, :rotation, :status],
-  measurement: :rotate_in, tags: [:rotation]),
-last_value("my_app.rotation.pending", event_name: [:ash_vault, :macaroon, :rotation, :status],
-  measurement: :pending, tags: [:rotation]),
-last_value("my_app.rotation.predecessor_in_use",
-  event_name: [:ash_vault, :macaroon, :rotation, :status],
-  measurement: :predecessor_in_use, tags: [:rotation]),
-last_value("my_app.rotation.healthy", event_name: [:ash_vault, :macaroon, :rotation, :status],
-  measurement: :healthy, tags: [:rotation]),
-counter("my_app.rotation.failure.total",
-  event_name: [:ash_vault, :macaroon, :rotation, :failure], tags: [:rotation, :reason]),
-last_value("my_app.rotation.reconciled.timestamp.seconds",
-  event_name: [:ash_vault, :macaroon, :rotation, :reconciled], measurement: :timestamp)
+import Telemetry.Metrics
+
+status = [:ash_vault, :macaroon, :rotation, :status]
+
+[
+  last_value("my_app.rotation.expires_in.seconds",
+    event_name: status, measurement: :expires_in, tags: [:rotation]),
+  last_value("my_app.rotation.rotate_in.seconds",
+    event_name: status, measurement: :rotate_in, tags: [:rotation]),
+  last_value("my_app.rotation.pending",
+    event_name: status, measurement: :pending, tags: [:rotation]),
+  last_value("my_app.rotation.predecessor_in_use",
+    event_name: status, measurement: :predecessor_in_use, tags: [:rotation]),
+  last_value("my_app.rotation.healthy",
+    event_name: status, measurement: :healthy, tags: [:rotation]),
+  counter("my_app.rotation.failure.total",
+    event_name: [:ash_vault, :macaroon, :rotation, :failure], tags: [:rotation, :reason]),
+  last_value("my_app.rotation.reconciled.timestamp.seconds",
+    event_name: [:ash_vault, :macaroon, :rotation, :reconciled], measurement: :timestamp)
+]
 ```
 
-Alerts worth having (PromQL against the names above):
+These PromQL alerts use the metric names above.
 
 | Alert | Expression |
 |---|---|

@@ -1,19 +1,11 @@
 //! AES-256-GCM, wire-compatible with `AshVault.Ciphers.AES.GCM`.
 //!
-//! No primitive is implemented here. The AEAD is RustCrypto's `aes-gcm`, which has had a
-//! third-party audit and uses AES-NI/CLMUL where the CPU offers them.
+//! RustCrypto's `aes-gcm` uses a 32-byte key, a fresh 12-byte nonce per encryption
+//! and a detached 16-byte tag. Both implementations authenticate the same bytes
+//! from `AshVault.Vault.Runtime.build_aad/2`.
 //!
-//! Wire compatibility means byte-for-byte interchangeable with the Elixir cipher:
-//! a 32-byte key, a fresh 12-byte random nonce per encryption, a detached 16-byte tag,
-//! and the AAD bound exactly as `AshVault.Vault.Runtime.build_aad/2` builds it. A value
-//! encrypted by either side decrypts with the other.
-//!
-//! The length checks are copied deliberately, including the reasoning. OTP's
-//! `:crypto.crypto_one_time_aead/7` accepts a truncated GCM tag and compares only its
-//! leading bytes, which permits forgery by guessing a shortened authentication tag.
-//! `aes-gcm`'s fixed-size `Tag` type would reject a short tag anyway, but the check is
-//! written out so that the two implementations reject exactly the same inputs for exactly
-//! the same reasons, rather than by accident of a different library's typing.
+//! Check lengths explicitly so the native and Elixir implementations reject
+//! the same malformed inputs even if the underlying libraries differ.
 
 use aes_gcm::aead::inout::InOutBuf;
 use aes_gcm::aes::cipher::consts::{U12, U16};

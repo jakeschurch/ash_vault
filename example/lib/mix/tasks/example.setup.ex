@@ -59,10 +59,7 @@ defmodule Mix.Tasks.Example.Setup do
   end
 
   defp prepare_key_provider! do
-    # The OpenBao provider speaks HTTP through `req`, whose Finch pool has to be running.
-    # A Mix task only configures the application; it does not start it. Forgetting this
-    # is no longer mistakable for an outage — AshVault reports `{:not_started, :req}`
-    # and says what to do — but there is nothing to report if we just start it.
+    # The setup task runs before the app starts. OpenBao needs Req's Finch pool.
     {:ok, _apps} = Application.ensure_all_started(:req)
 
     case Example.Vault.current().setup() do

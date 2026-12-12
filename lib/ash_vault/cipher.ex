@@ -1,14 +1,13 @@
 defmodule AshVault.Cipher do
   @moduledoc """
-  Behaviour for AEAD ciphers, plus the registry used to resolve a cipher id
-  read out of a stored envelope.
+  Behaviour and registry for AEAD ciphers.
 
-  A cipher is identified by a stable atom id (for example `:aes_256_gcm_v1`) which is
-  written into every envelope as a binary. Decryption looks the cipher back up through
-  `fetch/1`, so the cipher a value was encrypted with is always the cipher used to
-  decrypt it — even if the vault has since been configured with a different default.
+  Each envelope stores the cipher's stable atom ID (for example,
+  `:aes_256_gcm_v1`) as a binary. Decryption uses `fetch/1` to look up that ID.
+  If you change the vault's default cipher, keep the old one registered so you
+  can still read existing values.
 
-  Additional ciphers can be registered (binary-keyed, like the built-ins):
+  Register custom ciphers by their binary ID.
 
       config :ash_vault, :ciphers, %{"my_cipher_v1" => MyApp.Ciphers.Custom}
   """
@@ -26,10 +25,9 @@ defmodule AshVault.Cipher do
   @doc """
   Encrypt `plaintext` under `key`, binding `aad` into the authentication tag.
 
-  `key` is an `AshVault.Key.t()`, which is a raw binary for every cipher and provider
-  AshVault ships, and may also be an opaque `%AshVault.Key{}` handle to material held
-  outside the BEAM heap. A cipher that cannot use a handle returns
-  `{:error, :opaque_key_unsupported}`; it must never fall back to anything else.
+  `key` can be raw bytes or an opaque `%AshVault.Key{}` handle. If the cipher
+  can't use a handle, return `{:error, :opaque_key_unsupported}`. Never substitute
+  another key.
   """
   @callback encrypt(plaintext :: binary(), key :: AshVault.Key.t(), aad :: binary()) ::
               {:ok, payload()} | {:error, :opaque_key_unsupported} | {:error, term()}

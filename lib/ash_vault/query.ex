@@ -2,17 +2,17 @@ defmodule AshVault.Query do
   @moduledoc """
   Query helpers for searchable encrypted fields.
 
-  A lookup token is an HMAC, so nobody should ever be building one by hand to put in a
-  filter — one wrong `String.downcase/1` and the query silently matches nothing. There
-  are two supported ways to query a searchable field, and this module is the lower one.
+  Use `filter_by/4` or the generated read action to search by plaintext. Both
+  apply the same normalization and HMAC as a write. If you build the token by
+  hand, a difference as small as letter case can make a lookup miss an existing row.
 
   ## `filter_by/4`
 
       AshVault.Query.filter_by(MyApp.User, :email, "Jake@Example.com", tenant: "acme")
       |> Ash.read!()
 
-  Returns an `Ash.Query` with the tenant set and a filter on `email_lookup`. The first
-  argument may also be an existing `Ash.Query`, so this composes:
+  This sets the tenant and filters on `email_lookup`. You can also pass an
+  existing `Ash.Query` to add a lookup to its filters.
 
       MyApp.User
       |> Ash.Query.filter(active == true)
@@ -20,9 +20,9 @@ defmodule AshVault.Query do
 
   ## The generated `:by_<field>` read action
 
-  `encrypt :email, searchable?: true` also generates a read action, `:by_email`, taking
-  the plaintext as a `sensitive?: true` argument. That is the form to expose through a
-  code interface, which AshVault does not write for you:
+  `encrypt :email, searchable?: true` generates a `:by_email` read action with
+  a sensitive plaintext argument. To expose it through your code interface,
+  add a definition to your domain.
 
       # in your domain
       resource MyApp.User do
@@ -33,26 +33,13 @@ defmodule AshVault.Query do
 
   ## A missing tenant is an error, never an empty result
 
-  Both paths resolve the scope through the resource's configured `AshVault.Scope`, from
-  the query's tenant, exactly as a write does. A tenant-scoped query with no tenant
-  therefore fails with `AshVault.Errors.MissingScope`.
+  Both paths resolve the scope just as a write does. On a tenant-scoped
+  resource, a missing tenant would make an empty result misleading. An email
+  availability check could accept an address that's already taken.
 
-  This is the single most important behaviour in this module. A lookup that quietly
-  returned zero rows for a missing tenant would read as *"no such user"* — at a login
-  form, at a "is this address taken?" check, at a dedupe pass — and it would look
-  entirely healthy in review, in logs and in tests.
-
-  The two paths report it differently, on purpose:
-
-    * `filter_by/4` **raises**. It is a plain function with no query of its own to hang
-      an error on, and returning `{:error, _}` from something that otherwise returns an
-      `Ash.Query` would be easy to ignore.
-    * the generated read action adds the error to the query with
-      `Ash.Query.add_error/2`, so `Ash.read/2` returns `{:error, _}` and `Ash.read!/2`
-      raises — which is what every other Ash error does, and what every other AshVault
-      error path already does (`AshVault.encrypt_and_set/4` adds to the changeset,
-      `AshVault.decrypt_value/5` returns a value). A preparation that raised would be the
-      only place in AshVault where an error escapes a non-bang Ash call as an exception.
+    * `filter_by/4` raises `AshVault.Errors.MissingScope`.
+    * The read action adds the error to the query with `Ash.Query.add_error/2`.
+      `Ash.read/2` returns `{:error, _}` and `Ash.read!/2` raises.
   """
 
   alias AshVault.Context.Builder

@@ -1,26 +1,22 @@
 # AshVault.KeyProviders.OpenBao — spec
 
-All facts below were verified live against `openbao/openbao:2.6.2` in dev mode
-(container `ashvault-bao`, `http://127.0.0.1:8200`, token `ashvault-root`).
+These endpoint examples use OpenBao 2.6.2 in dev mode on `127.0.0.1:8200`.
 
-## Why transit *export*, not datakey
+## Why export a Transit key?
 
-`transit/datakey/plaintext/<key>` returns a fresh DEK plus its wrapped form. Recovering
-that DEK later requires storing the wrapped blob alongside the ciphertext — which our
-envelope has no slot for, and which would put wrapped key material inside the PostgreSQL
-backup. Instead we use an **exportable transit key** as the scope's key material:
+`transit/datakey/plaintext/<key>` returns a new data key and a wrapped copy.
+Recovering the key would require storing that wrapped copy alongside each
+ciphertext. The v1 envelope has no field for it.
 
-- Key material lives in OpenBao. Nothing key-related is ever written to PostgreSQL.
-- Transit key *versions* map 1:1 onto `AshVault` key versions.
-- Deleting the transit key destroys every version at once — the crypto-erasure primitive,
-  and it happens outside the `pg_dump` domain.
+Instead, each scope has an exportable Transit key. Transit versions map directly
+to AshVault versions. Deleting the key removes every version outside PostgreSQL,
+so `pg_dump` can't restore it.
 
-Tradeoff to document in the threat model: `exportable: true` means a holder of a
-transit-export capability can read raw key material. The AshVault app needs exactly that
-capability; nothing else should have it. Non-exportable transit — encrypt/decrypt round trips through OpenBao per value — now ships as
-`AshVault.KeyProviders.OpenBaoTransit`, paired with `AshVault.Ciphers.OpenBaoTransit`. It serves
-`AshVault.Key` handles instead of raw key material and costs one round trip per value. See the
-"Choosing between the two OpenBao providers" section of `documentation/topics/threat-model.md`.
+Grant export permission only to the application that needs the raw key.
+If the key must stay inside OpenBao, pair `AshVault.KeyProviders.OpenBaoTransit`
+with `AshVault.Ciphers.OpenBaoTransit`. For an existing key, stock Transit makes
+three requests per value to check the tombstone, read key metadata and perform
+the cipher operation. See the [threat model](../topics/threat-model.md).
 
 ## Verified endpoints
 

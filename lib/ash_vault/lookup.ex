@@ -2,30 +2,23 @@ defmodule AshVault.Lookup do
   @moduledoc """
   Deterministic lookup tokens for searchable encrypted fields.
 
-  AES-GCM draws a fresh nonce for every write, so the same plaintext encrypts to
-  different bytes every time: `WHERE encrypted_email = $1` matches nothing and a unique
-  index on the ciphertext column is meaningless. A searchable field therefore carries a
-  *second*, deterministic column beside the ciphertext:
+  AES-GCM uses a fresh nonce on each write. Two writes of the same email
+  produce different ciphertext, so you can't rely on a ciphertext index for
+  equality or uniqueness. Searchable fields add a second, deterministic column.
 
       plaintext
         ├── AES-GCM → encrypted_email   (randomized, unsearchable)
         └── HMAC    → email_lookup      (deterministic, indexable)
 
-  ## The key is not the DEK, and is not derived from it
+  ## Why the lookup key stays stable
 
-  The token key comes from `c:AshVault.KeyProvider.lookup_key/1` — a **separate,
-  non-rotating, per-scope** secret. `AshVault.rotate_key!/2` must not change it.
+  `c:AshVault.KeyProvider.lookup_key/1` returns a separate secret per scope.
+  Never derive it from the data encryption key. After `AshVault.rotate_key!/2`,
+  a query still has to match tokens written before rotation. If those tokens
+  stop matching, lookups miss existing rows and `unique?` can allow duplicates.
 
-  If the token were derived from the rotating data encryption key, rotation would change
-  every future token while every stored token still reflected the old key. Lookups for
-  existing rows would silently stop matching, `unique?` would stop preventing duplicates
-  and users could not log in — with nothing raised anywhere. That failure passes any test
-  that writes a row and immediately reads it back, which is why
-  `test/ash_vault/lookup_rotation_test.exs` asserts the provider hands back the *same*
-  key binary across a rotation rather than inferring it from token equality.
-
-  Erasure still erases: `c:AshVault.KeyProvider.destroy/1` destroys the lookup key along
-  with every data key, and the same tombstone gates it afterwards.
+  `c:AshVault.KeyProvider.destroy/1` destroys the lookup key and the data keys
+  under the same tombstone.
 
   ## Per-field separation comes from HKDF
 

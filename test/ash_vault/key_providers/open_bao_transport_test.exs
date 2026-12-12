@@ -1,15 +1,8 @@
 defmodule AshVault.KeyProviders.OpenBaoTransportTest do
   @moduledoc """
-  A missing OTP application must not look like an OpenBao outage.
-
-  With `:req` unstarted, every call into the provider used to come back as
-  `%ProviderUnavailable{reason: {:transport, ArgumentError}}` — byte-for-byte what a
-  genuinely unreachable server produces. That sends an operator to page whoever owns the
-  secrets infrastructure over a missing line in `extra_applications`, and the reason
-  payload gives them nothing to act on either.
-
-  `async: false` because the `:req` application is global: these tests stop it and start
-  it again.
+  Report an unstarted `:req` application separately from an unreachable
+  OpenBao server. Run synchronously because these tests stop and restart
+  `:req` for the entire VM.
   """
 
   use ExUnit.Case, async: false

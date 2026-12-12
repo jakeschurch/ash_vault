@@ -1,9 +1,9 @@
 # Migrating with `legacy:`
 
-`backfill_from:` migrates a **plaintext** column. When the column is already stored by
-another Ash type — an app-level encrypted type under a global key, typically — the
-attribute usually has readers and an API contract that must not move while the copy is
-being built. `legacy:` is the expand step for that case.
+Use `legacy:` when an existing Ash type already handles the column and you need
+to keep its readers and API working during a migration. For example, you might
+be moving from an app-wide encryption key to per-tenant keys. For a plaintext
+column, use `backfill_from:`.
 
 ```elixir
 attributes do
@@ -24,7 +24,7 @@ end
 
 ## What it generates
 
-| | |
+| Generated field or hook | Role |
 |---|---|
 | `api_key` | the original attribute and column, retyped to `MyApp.Encrypted.Binary` — every reader, filter and JSON:API schema stays as it was |
 | `encrypted_vault_api_key` | the AshVault ciphertext (`stored_as:` overrides `vault_api_key`; the AEAD binding uses the same name) |
@@ -32,18 +32,19 @@ end
 | a global change | on **every** create and update: when the action changes `api_key`, the value is also encrypted into the copy |
 | a global preparation | for `decrypt_for` actors, `api_key` reads the decrypted copy when a row has one |
 
-There is nothing to opt into per action. Accepted input, `set_attribute/2`, a custom
-change and a value forced in an earlier `before_action` hook are all mirrored; an action
-that leaves the attribute alone keeps its ciphertext and stays atomic. An upsert whose
-`upsert_fields` lists `api_key` gets `encrypted_vault_api_key` added. The verifier
-rejects the two shapes the dual-write cannot follow: `atomic_update/2` on the attribute,
-and an upsert that keeps the ciphertext on conflict.
+All actions get the dual write. It covers accepted input, `set_attribute/2`,
+custom changes and values forced by an earlier `before_action` hook. If an
+action leaves the attribute alone, it keeps the ciphertext and stays atomic.
+
+An upsert that lists `api_key` in `upsert_fields` also replaces
+`encrypted_vault_api_key`. The verifier rejects `atomic_update/2` on the
+attribute and upserts that keep the old ciphertext on conflict.
 
 ## Values
 
-The copy holds the value **as the legacy type reads it back**: it is dumped and cast
-through the legacy type first. A JSON-backed map therefore stores string keys in both
-copies, and `mix ash_vault.verify` compares like with like.
+AshVault dumps and casts the value through the legacy type before encrypting it.
+For a JSON-backed map, both copies have string keys, so `mix ash_vault.verify`
+can compare them directly.
 
 ## Reads
 
@@ -64,8 +65,8 @@ copies, and `mix ash_vault.verify` compares like with like.
 - Skipped: actor-less reads (so verify compares the real legacy column), the row query
   of a bulk update or destroy, and queries that do not select the attribute.
 
-Without `decrypt_for` nothing is swapped: the copy is written and backfilled, but reads
-keep the legacy value.
+If you omit `decrypt_for`, all readers keep seeing the legacy value while
+AshVault writes and backfills the copy.
 
 ## Backfill and verify
 

@@ -95,10 +95,7 @@ jobs:
         working-directory: ash_vault_rustler/native/ashvault_nif
         run: |
           set -euo pipefail
-          # The name is not ours to choose. RustlerPrecompiled builds it in
-          # lib_name/4 + lib_name_with_ext/2 as
-          #   lib<basename>-v<version>-nif-<nif>-<target>.so.tar.gz
-          # and downloads exactly that; a mismatch is a silent 404 for consumers.
+          # Match the exact file name RustlerPrecompiled requests on each target.
           name="libashvault_nif-v${{ steps.version.outputs.version }}-nif-${{ matrix.nif }}-${{ matrix.target }}.so"
 
           built="target/${{ matrix.target }}/release/libashvault_nif.so"

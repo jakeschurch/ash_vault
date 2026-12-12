@@ -163,11 +163,7 @@ defmodule AshVault.KeyProviders.LocalTest do
       assert {:ok, %{version: 1}} = Local.current_key(name, "cfg")
     end
 
-    # Finding 1. `init/1` used to run `File.mkdir_p!/1` unconditionally. If `:root` is a
-    # mount point — exactly what the moduledoc tells operators to use — and the volume
-    # fails to mount, that created the root on the *underlying* filesystem: no
-    # tombstones, a pristine-looking key store, and a fresh v1 minted for every tenant
-    # that was ever crypto-erased. No attacker needed, just a boot-order bug.
+    # A missing volume can expose an empty directory with no record of prior erasures.
     test "refuses to start on a root that does not exist", %{tmp_dir: tmp_dir} do
       root = Path.join([tmp_dir, "deep", "nested", "root"])
 
@@ -557,9 +553,7 @@ defmodule AshVault.KeyProviders.LocalTest do
   end
 
   describe "tombstone reads fail closed" do
-    # Finding 3. `File.exists?/1` answers `false` for ANY stat failure, not just
-    # absence. With the tombstone unreadable the provider used to conclude "not
-    # destroyed" and mint a fresh key for an erased tenant.
+    # File.exists?/1 also returns false when the tombstone is unreadable.
     @tag :unix
     test "an unreadable tombstone is ProviderUnavailable, never a fresh key",
          %{provider: provider, name: name, root: root, tmp_dir: tmp_dir, scope: scope} do
@@ -610,9 +604,7 @@ defmodule AshVault.KeyProviders.LocalTest do
   end
 
   describe "destroy ordering" do
-    # Finding 7. Shred-then-tombstone leaves a window with no keys AND no tombstone: the
-    # next current_key mints a fresh v1, existing rows say key_version: 1, and the
-    # caller gets CiphertextIntegrityFailed — erasure disguised as tampering.
+    # Deleting keys first would let a concurrent reader mint a new v1 before the tombstone.
     @tag :unix
     test "a destroy that cannot write its tombstone never shreds the keys",
          %{provider: provider, root: root, scope: scope} do
@@ -667,9 +659,7 @@ defmodule AshVault.KeyProviders.LocalTest do
   end
 
   describe "key file validation" do
-    # Finding 8(c). A truncated key file used to be handed straight to the cipher,
-    # which reports {:error, {:invalid_key_size, n}} — surfaced by the vault as
-    # CiphertextIntegrityFailed, i.e. "your data was tampered with" for a broken key store.
+    # Reject truncated keys before the cipher can mistake a storage fault for tampering.
     test "a key file of the wrong size is ProviderUnavailable",
          %{provider: provider, root: root, scope: scope} do
       scope = scope.()
@@ -748,8 +738,7 @@ defmodule AshVault.KeyProviders.LocalTest do
   end
 
   describe "get_key/2 version validation" do
-    # Finding 15. get_key/2 is public API, and "v#{version}.key" interpolated an
-    # unvalidated term into a path.
+    # Validate the version before using it in a filename.
     test "a traversing or non-positive version is :not_found, never a file read",
          %{provider: provider, root: root, scope: scope} do
       scope = scope.()

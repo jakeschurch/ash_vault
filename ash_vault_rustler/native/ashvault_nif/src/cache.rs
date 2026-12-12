@@ -1,23 +1,11 @@
-//! The key cache: a bounded, TTL'd, LRU map from `(scope, slot)` to key material held
-//! outside the BEAM heap.
+//! Bounded key cache indexed by scope and slot.
 //!
-//! The security rules live in `AshVault.KeyProviders.Cached`, not here — this module
-//! holds no opinion about tombstones and never decides whether a scope is destroyed. It
-//! implements exactly two things that the policy layer depends on and cannot implement
-//! itself:
+//! Eviction drops each `SecretBuf`, which wipes its pages before freeing them.
+//! It also advances the scope's generation. If a lookup started before eviction,
+//! its stale generation prevents it from putting the erased key back.
 //!
-//! 1. **Eviction is a zeroing drop.** Removing an entry drops a [`SecretBuf`], which
-//!    overwrites its pages before freeing them. That is the property the BEAM cannot
-//!    offer at any price.
-//! 2. **Eviction bumps a per-scope generation.** A `put` carrying a generation older
-//!    than the scope's current one is dropped. Without this, a read that started before
-//!    a `destroy` re-populates the cache after the eviction and the erased scope is
-//!    readable again for a full TTL.
-//!
-//! ## Slot encoding
-//!
-//! Slots cross the NIF boundary as an `i64`, because decoding a small closed set of
-//! integers cannot fail in surprising ways and needs no atom table:
+//! `AshVault.KeyProviders.Cached` decides whether a scope is destroyed. The
+//! following signed integers identify slots across the NIF boundary.
 //!
 //! * `-1` — the current key
 //! * `-2` — the tombstone

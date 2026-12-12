@@ -113,10 +113,7 @@ defmodule AshVault.EnvelopeTest do
       end
     end
 
-    # P2 #17. `match?({:error, %{}}, ...)` passes on ANY struct, so the fuzz tests
-    # proved only "did not raise" — a misclassification (InvalidCiphertext where
-    # UnsupportedEnvelope is owed, or vice versa) sailed straight through. Every
-    # outcome below is now pinned to the struct the magic and version byte demand.
+    # A generic map pattern would accept the wrong error for an unknown version.
     defp assert_classified(blob) do
       result = Envelope.decode(blob)
 

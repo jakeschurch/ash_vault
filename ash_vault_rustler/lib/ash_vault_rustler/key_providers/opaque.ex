@@ -12,7 +12,7 @@ defmodule AshVaultRustler.KeyProviders.Opaque do
         key_provider: MyApp.OpaqueKeys,
         cipher: AshVaultRustler.Cipher
 
-  ## The honest boundary
+  ## When key bytes reach the BEAM
 
   Each call to `current_key/1` or `get_key/2` on the generated provider imports a
   binary from the BEAM into a fresh handle, even on a cache hit. The cipher can reuse

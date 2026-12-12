@@ -1,12 +1,10 @@
 # Rotation and erasure
 
-Three operations people confuse:
-
-| Operation | Effect | Reversible |
+| Operation | What changes | What happens to existing rows |
 |---|---|---|
-| Rotation | New key version; old rows keep decrypting untouched | n/a |
-| Re-encryption | Rows rewritten under the current key version | n/a |
-| Erasure | Every key version destroyed, scope tombstoned | **No** |
+| Rotation | The current key version | Rows keep their ciphertext and original key version. |
+| Re-encryption | The stored ciphertext | Rewritten rows use the current key version. |
+| Erasure | The provider destroys every version and records a tombstone. | Rows remain. Their encrypted values are permanently unreadable. |
 
 ## Rotation
 
@@ -62,7 +60,7 @@ mix ash_vault.destroy_keys MyApp.Accounts.User --tenant acme
 
 ```elixir
 defmodule MyApp.Accounts.Organization do
-  use Ash.Resource, extensions: [AshVault], authorizers: [Ash.Policy.Authorizer], ...
+  use Ash.Resource, extensions: [AshVault], authorizers: [Ash.Policy.Authorizer]
 
   ash_vault do
     vault MyApp.Vault
@@ -89,7 +87,7 @@ MyApp.Accounts.Organization
 ```
 
 - Only on a `scope_owner? true` resource (the tenant/org), otherwise a compile error.
-- `:destroy_keys` is as dangerous as you make it. **Always** put a policy on it.
+- **Always** restrict `:destroy_keys` with an authorization policy.
 - The action's tenant is the scope. Pass `tenant:`.
 
 ## Telling erasure from failure

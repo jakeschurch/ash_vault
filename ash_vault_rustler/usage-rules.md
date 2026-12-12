@@ -13,7 +13,7 @@ use AshVault.Vault,
 config :ash_vault, :ciphers, %{"aes_256_gcm_v1" => AshVaultRustler.Cipher}
 ```
 
-The vault's cipher controls encryption; the envelope registry controls decryption.
+The vault selects the cipher for writes. The envelope registry selects it for reads.
 Both must select the native cipher when keys are opaque handles. The native cipher
 shares the built-in AES-256-GCM wire format, so existing ciphertext remains readable.
 Never unwrap an opaque handle or fall back to exporting key bytes after an error.
@@ -28,8 +28,8 @@ use AshVault.Vault,
 ```
 
 Supervise the generated provider using `MyApp.Vault.child_specs/0` and run
-`MyApp.Vault.setup/0`. Keep cluster eviction enabled; failure to acknowledge erasure
-must remain an error. Out-of-band erasure can leave cached keys usable until the
+`MyApp.Vault.setup/0`. Keep cluster eviction enabled. Treat a missing acknowledgement
+as a failed erasure. Out-of-band erasure can leave cached keys usable until the
 configured current or historical TTL expires. Never cache absence of a tombstone,
 missing keys or transport failures as evidence that a scope is live.
 
@@ -44,11 +44,12 @@ Vault setup and supervision follow both wrappers to the underlying provider.
 
 ## Size locked memory by entries
 
-Each key occupies a page-aligned allocation, typically 4 KiB. `max_bytes` counts key
-bytes, not locked pages; size `max_entries` against the process's `RLIMIT_MEMLOCK`.
-Tombstones count in `stats/1` but consume no key slots under `max_entries`.
-`mlock` is best effort. Monitor `AshVaultRustler.mlock_status/0` and investigate a
-nonzero `failed` count; do not claim that every key page is unswappable.
+Each key gets a page-aligned allocation, typically 4 KiB. `max_bytes` counts
+key bytes. Size `max_entries` against the process's `RLIMIT_MEMLOCK`. Tombstones
+appear in `stats/1` but don't use key slots under `max_entries`.
+
+Page locking is best effort. Check `AshVaultRustler.mlock_status/0` and investigate
+any nonzero `failed` count. Unlocked pages can reach swap.
 
 ## Build and verify
 

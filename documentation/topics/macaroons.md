@@ -1,13 +1,12 @@
 # Macaroons
 
-A macaroon is a bearer token that its **holder** can narrow. Hand a service a token
-that may do anything a user may do; the service can append `actions: ["read"]` and
-pass the narrower token on, without calling you and without being able to undo the
-restriction. The issuer can still revoke at three levels.
+A macaroon is a bearer token you can restrict before passing it on. For example,
+a service can append `actions: ["read"]` and hand the result to another service
+without calling the issuer. The recipient can't remove that restriction.
 
-AshVault declares macaroons on a resource, signs them under the scope's `:mac` key (see
-[Key purposes and MACs](key-purposes-and-macs.md)), and generates the actions to mint
-and verify them.
+Declare the macaroon on an Ash resource. AshVault generates actions to mint and
+verify it and signs tokens with the scope's `:mac` key. See
+[Key purposes and MACs](key-purposes-and-macs.md).
 
 ## Declaring one
 
@@ -116,14 +115,13 @@ key.__metadata__.macaroon        #=> %AshVault.Macaroon.Verified{...}
 key.__metadata__.using_macaroon? #=> true
 ```
 
-No tenant is needed to verify: the token carries its scope, the signature binds it,
-and the verifying read sets it as the query's tenant once the signature checks out. A
-request that already carries a tenant must agree with the token, or it is refused
-(`:scope_mismatch`). The token therefore reveals the tenant id it belongs to.
+The token includes the tenant ID in its signed scope. Anyone holding the token
+can see that ID. Once the signature checks out, AshVault sets the query's
+tenant from the token. If you supplied a different tenant, verification fails
+with `:scope_mismatch`.
 
-The verifying read is an ordinary read, so the resource's policies apply to its record
-load. A token-authenticated request usually has no actor yet; authorize the action
-itself — the token is the credential:
+The resource's read policies still apply. A request using a token to sign in
+usually has no actor yet, so authorize the verification action itself.
 
 ```elixir
 policies do
@@ -266,10 +264,10 @@ Three levels, from narrowest to widest:
 | Every token of the scope | rotate the scope's `:mac` keyring | `MacaroonRevoked`, `:key_retired` |
 | Everything the scope ever issued | `destroy!` the scope (crypto-erasure) | `InvalidMacaroon`, `:bad_signature` |
 
-Tokens of an erased scope are reported exactly like forgeries, on purpose: once the
-keys are gone the signature cannot be checked, so the verifier cannot tell a genuine
-erased token from a forged one naming that tenant — and answering "revoked" would tell
-any forger which tenants were erased. Telemetry carries the distinction (below).
+Once the keys are gone, the verifier can't distinguish a genuine token from
+a forgery naming the same tenant. Returning `:bad_signature` for both keeps
+the caller from learning which tenants were erased. Telemetry records the
+distinction.
 
 ### Rotation semantics
 

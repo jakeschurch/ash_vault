@@ -1,23 +1,14 @@
 defmodule AshVault.Test.Db do
   @moduledoc """
-  Creates and shapes the `ash_vault_test` database for the `:postgres`-tagged suites.
-
-  The schema is applied as plain SQL rather than through generated migrations: the
-  extension layer's tables are small and fixed, and this keeps the harness to one file
-  with no migration directory to drift.
-
-  It only ever touches the database named in `config/test.exs` — `ash_vault_test`, or
-  whatever `ASHVAULT_TEST_DB` overrides it to. Never `foundry_dev`.
+  Set up the database for the `:postgres` tests using a fixed SQL schema.
+  The database defaults to `ash_vault_test`. Set `ASHVAULT_TEST_DB` to isolate
+  a run, including backup and restore.
   """
 
-  # Read from the repo config rather than hardcoded, so `ASHVAULT_TEST_DB` moves the
-  # whole harness — creation included — to another database in one place.
   defp database do
     name = Application.get_env(:ash_vault, AshVault.Test.Repo)[:database]
 
-    # This harness TRUNCATEs — and, in `AshVault.Test.Backup`, DROPs — whatever this
-    # returns. The prefix check is the only thing standing between a mistyped
-    # `ASHVAULT_TEST_DB` and somebody's development database. It must never be relaxed.
+    # The suite truncates tables. Never relax the test database prefix check.
     unless is_binary(name) and String.starts_with?(name, "ash_vault_test") do
       raise "refusing to operate on #{inspect(name)}: the AshVault test harness only ever " <>
               "touches a database whose name starts with \"ash_vault_test\""

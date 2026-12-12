@@ -1,29 +1,22 @@
 # Test harness & acceptance tests — spec
 
-## Infrastructure (already running, verified)
+## Test services
 
-| Service | Where | Credentials |
+`mix test` runs without services. The test helper excludes `:postgres`,
+`:openbao` and `:openbao_plugin` by default. Run `mix test.all` or
+`ASHVAULT_BACKEND=openbao mix test` to include the integration suites.
+
+| Service | Default address | Test setup |
 |---|---|---|
-| PostgreSQL 16 (pgvector image) | `localhost:5432`, container `foundrybox-postgres-1` | user `postgres`, password `postgres` |
-| OpenBao 2.6.2 (dev mode) | `http://127.0.0.1:8200`, container `ashvault-bao` | token `ashvault-root` |
+| PostgreSQL | `localhost:5432` | `postgres` user and password |
+| OpenBao | `http://127.0.0.1:8200` | Stock Transit at `transit` and the initialized plugin at `ashvault-transit` |
 
-The test database is **`ash_vault_test`** — created by the harness, never `foundry_dev`.
-Nothing in this repo may touch `foundry_dev`.
+`AshVault.Test.Repo` uses `config/test.exs`. The harness creates `ash_vault_test`.
+The restore suite drops and recreates this database. Run PostgreSQL suites
+separately or set a distinct `ASHVAULT_TEST_DB` beginning with `ash_vault_test`
+for each run. Never use `foundry_dev`.
 
-Config lives in `config/test.exs`; the repo is `AshVault.Test.Repo` in `test/support/`.
-`mix test` must work with no Docker for every suite except those tagged `:postgres` or
-`:openbao`; those are excluded by default in `test/test_helper.exs`:
-
-```elixir
-ExUnit.start(exclude: [:postgres, :openbao])
-```
-
-and run with `mix test --include postgres --include openbao`. Provide mix aliases:
-
-```elixir
-"test.all": ["test --include postgres --include openbao"],
-"test.ci":  ["test"]
-```
+The Go integration test starts its own disposable Raft server.
 
 ## Test resources (`test/support/`)
 

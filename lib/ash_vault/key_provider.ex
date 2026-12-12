@@ -1,58 +1,42 @@
 defmodule AshVault.KeyProvider do
   @moduledoc """
-  Behaviour for key providers: the components that mint, serve, rotate and destroy
-  the symmetric keys AshVault encrypts with.
+  Behaviour for providers that create, fetch, rotate and destroy keys.
 
-  A provider is addressed by *scope* — an opaque term (normalised to a binary by
-  `AshVault.Scope` implementations) identifying the blast radius of a key, typically a
-  tenant id.
+  A scope identifies the data that shares a keyring. `AshVault.Scope` resolves
+  the scope to a binary, usually a tenant ID.
 
-  Two rules every implementation must honour:
-
-    * `current_key/1` mints the scope's key material on first use, at version 1. Callers
-      never create a scope's key explicitly.
-    * `destroy/1` is a **tombstone**, not a delete. After destroying a scope, both
-      `current_key/1` and `get_key/2` must return `{:error, :destroyed}` forever — never
-      `{:error, :not_found}`, and never a freshly minted key. Silently re-minting would
-      turn crypto-erasure into silent data loss.
+    * On first use, `current_key/1` creates version 1 for the scope.
+    * `destroy/1` destroys every key and records a permanent **tombstone**.
+      From then on, `current_key/1` and `get_key/2` must return
+      `{:error, :destroyed}`. Never return `{:error, :not_found}` or create
+      another key for that scope.
 
   ## Purposes
 
-  A scope can hold more than one **keyring**, one per *purpose*:
+  Each purpose has its own keyring.
 
-    * `:data` — the keys `AshVault.Cipher` encrypts with. The arity forms every
-      provider has always had (`current_key/1`, `get_key/2`, `rotate/1`) are this
-      purpose, and always will be.
-    * `:mac` — the keys `AshVault.Mac` authenticates with: `current_key/2`,
-      `get_key/3` and `rotate/2` with `:mac` as the last argument.
+    * `:data` keys encrypt values. Use `current_key/1`, `get_key/2` and `rotate/1`.
+    * `:mac` keys authenticate values. Pass `:mac` as the last argument to
+      `current_key/2`, `get_key/3` and `rotate/2`.
 
-  A provider declares what it can serve with `c:purposes/0`; one that does not define it
-  serves `:data` only, and every provider written before purposes existed keeps working
-  unchanged. Call sites never dispatch on arity themselves — they go through
-  `current_key/3`, `get_key/4` and `rotate/3` in this module, which route `:data` to the
-  original callbacks and refuse a purpose the provider has not declared.
+  Declare supported purposes with `c:purposes/0`. Providers that omit it serve
+  only `:data`. The helpers `current_key/3`, `get_key/4` and `rotate/3` dispatch
+  to the right callbacks and reject undeclared purposes.
 
-  The rules for a `:mac` keyring are the `:data` rules, plus separation:
+  Create the MAC key on first use at version 1. Generate `mac_key_bytes/0` bytes
+  independently of the data and lookup keys, regardless of `c:key_bytes/0`.
+  Never reuse either key or derive the MAC key from it.
 
-    * minted on first use at version 1, rotated independently — rotating `:mac` never
-      moves `:data`, and rotating `:data` never moves `:mac`;
-    * old versions stay fetchable after a rotation, so tags minted under them still
-      verify;
-    * `c:destroy/1` destroys **every** purpose under the one tombstone, and afterwards
-      each purpose answers `{:error, :destroyed}` forever and never re-mints;
-    * a `:mac` key is never a `:data` key, never the lookup key, and never derived from
-      either. It is minted at `mac_key_bytes/0` bytes regardless of the provider's data
-      `c:key_bytes/0`.
+  Rotate the keyrings independently. Keep older versions available so callers
+  can verify existing tags and decrypt older values. One `c:destroy/1` call
+  destroys every keyring under the same tombstone.
   """
 
   @type scope :: term()
 
   @typedoc """
-  The key material a provider serves.
-
-  A raw binary for every provider AshVault ships. The union with `AshVault.Key` is the
-  opt-in extension point for a provider that keeps key material outside the BEAM heap
-  and hands out an opaque handle instead; see `AshVault.Key`.
+  Raw key bytes or an opaque `AshVault.Key` handle. For example,
+  `AshVault.KeyProviders.OpenBaoTransit` returns handles to keys held in OpenBao.
   """
   @type key :: AshVault.Key.t()
   @type version :: non_neg_integer()
@@ -81,58 +65,44 @@ defmodule AshVault.KeyProvider do
   @callback key_bytes() :: pos_integer()
 
   @doc """
-  The scope's **lookup key**: the secret that searchable fields derive HMAC tokens from.
+  Return the scope's **lookup key** for searchable fields.
 
-  Optional. A provider that does not implement it makes `searchable?: true` a
-  compile-time DSL error naming the provider, rather than a runtime surprise.
+  This callback is optional. If a resource sets `searchable?: true` and the
+  provider omits it, the DSL reports the provider at compile time.
 
-  Three rules, and all three are load-bearing:
-
-    * it is **stable**. `c:rotate/1` MUST NOT change it. A lookup key that rotates
-      silently invalidates every token already stored: existing rows stop matching, and
-      nothing raises. Mint it once per scope and return the same bytes forever.
-    * it is **per scope**, like every other key here, so the equality a token leaks never
-      leaks across tenants.
-    * `c:destroy/1` destroys it along with everything else, and the same tombstone gates
-      it afterwards — erasure still erases, and a destroyed scope's `lookup_key/1`
-      returns `{:error, :destroyed}` rather than a fresh secret.
-
-  It must not be the key `c:current_key/1` serves, nor derived from it. Per-field
-  separation is HKDF's job (`AshVault.Lookup`), not the provider's.
+    * Generate a separate secret for each scope so tokens don't reveal equality
+      across tenants. Never reuse the data key or derive the secret from it.
+      `AshVault.Lookup` uses HKDF to separate fields.
+    * Return the same bytes after every `c:rotate/1`. Changing the lookup key
+      would leave existing rows with tokens that no longer match new queries.
+    * Destroy the lookup key with the other keys in `c:destroy/1`. From then on,
+      return `{:error, :destroyed}` for that scope.
   """
   @callback lookup_key(scope()) :: {:ok, binary()} | {:error, term()}
 
   @doc """
-  A `Supervisor` child specification for this provider, when it needs to be supervised.
+  Return a child specification if the provider needs supervision.
 
-  Optional. A provider that owns no process — `AshVault.KeyProviders.OpenBao` is a pile
-  of stateless HTTP calls — simply does not define it, and
-  `AshVault.KeyProvider.children/1` reports no children for it.
+  Providers with no process can omit this callback.
+  `AshVault.KeyProvider.children/1` then returns an empty list.
 
-  `AshVault.KeyProviders.Local`, `AshVault.KeyProviders.Memory` and the generated
-  `AshVault.KeyProviders.Cached` wrappers all satisfy this callback for free, through
-  `use GenServer` and their own `child_spec/1`.
-
-  Do not call this callback directly to build a supervision tree. Call
-  `MyApp.Vault.child_specs/0`, which knows about the cache wrapper as well as the
-  provider underneath it.
+  Use `MyApp.Vault.child_specs/0` to build your supervision tree. It accounts
+  for both the provider and any cache wrapper.
   """
   @callback child_spec(term()) :: Supervisor.child_spec()
 
   @doc """
-  The **operator** setup step this provider needs before it can serve keys.
+  Provision the provider before first use.
 
-  Optional, and deliberately separate from `c:child_spec/1`: it is a one-shot,
-  privileged, occasionally destructive-adjacent action (creating a key root, mounting a
-  secrets engine), not something a supervisor should be doing on every boot of every
-  node.
+  Creating a key directory or mounting a secrets engine can require elevated
+  privileges. Run setup separately from `c:child_spec/1` so supervisors don't
+  repeat those operations every time a node starts.
 
-  Implementations must be idempotent — `AshVault.KeyProviders.OpenBao.setup/0` is a
-  no-op against an already-mounted KV engine, and `AshVault.KeyProviders.Local.setup/0`
-  is a no-op against an already-initialised root.
+  Setup must be idempotent. For example, `AshVault.KeyProviders.OpenBao.setup/0`
+  leaves an existing KV mount alone, and `AshVault.KeyProviders.Local.setup/0`
+  leaves an initialised key directory alone.
 
-  A provider that needs no setup does not define it; `AshVault.KeyProvider.setup/1`
-  returns `:ok` for it.
+  If the provider omits this callback, `AshVault.KeyProvider.setup/1` returns `:ok`.
   """
   @callback setup() :: :ok | {:error, term()}
 
@@ -346,20 +316,14 @@ defmodule AshVault.KeyProvider do
   end
 
   @doc """
-  The child specifications a vault's (or a provider's) key material needs supervised.
-
-  This is the one line a host application's `Application.start/2` writes:
+  Return the providers that need supervision. Add them to the children
+  in your application's `Application.start/2`.
 
       children = [MyApp.Repo] ++ MyApp.Vault.child_specs()
 
-  Pass a **vault** rather than a provider. A vault built with `cache: true` supervises
-  two things — the generated `CachedKeyProvider`, which owns the cache, and the provider
-  underneath it if that one owns a process too — and only the vault knows about both.
-  Passing a provider module works too. Both Cached and AshVaultRustler's Opaque
-  wrappers include their underlying providers, innermost first.
-
-  A provider with no `c:child_spec/1` contributes nothing, which is why
-  `AshVault.KeyProviders.OpenBao` needs no `case` in your Application module.
+  Pass a vault or a provider module. For Cached and Opaque wrappers, the
+  list starts with the innermost provider so each dependency starts before
+  its wrapper. Providers without `c:child_spec/1` are omitted.
   """
   @spec children(module()) :: [module()]
   def children(vault_or_provider) when is_atom(vault_or_provider) do
@@ -369,16 +333,14 @@ defmodule AshVault.KeyProvider do
   end
 
   @doc """
-  Run the operator setup step for a vault's (or a provider's) key provider.
-
-  The counterpart to `children/1`, and the other line a host writes — in a release
-  task, a `mix` task, or a one-shot deploy step:
+  Set up the providers for a vault or provider module. Run this once in
+  a release task, Mix task or deploy step.
 
       MyApp.Vault.setup()
 
-  Returns `:ok` when the provider has no `c:setup/0`, so a host does not need a `case`
-  over provider modules to know whether there is anything to do. Stops at the first
-  error while walking the providers from the inside out, including Cached and Opaque.
+  Setup starts with the innermost provider, including for Cached and Opaque
+  wrappers. It skips providers without `c:setup/0` and returns the first error,
+  or `:ok` if every step succeeds.
   """
   @spec setup(module()) :: :ok | {:error, term()}
   def setup(vault_or_provider) when is_atom(vault_or_provider) do

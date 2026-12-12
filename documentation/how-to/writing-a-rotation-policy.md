@@ -1,12 +1,11 @@
 # Writing a rotation policy
 
-A rotation policy answers one question, per scope, per operation: *should this write mint
-a new key version first?* It never decides anything about reads — a value is always
-decrypted with the key version its envelope names.
+A rotation policy decides when a write should use a new key version.
+Reads always use the version recorded in the envelope.
 
-The default, `AshVault.RotationPolicies.Manual`, answers "no" forever. Keys rotate only
-when something explicitly asks: `mix ash_vault.rotate`, `AshVault.rotate_key!/2`, or a
-`key_lifecycle` generic action.
+Keep the default `AshVault.RotationPolicies.Manual` if you rotate from a
+scheduled job or on demand. Call `mix ash_vault.rotate`, `AshVault.rotate_key!/2`
+or a `key_lifecycle` generic action when you're ready.
 
 ## The contract
 
@@ -14,7 +13,7 @@ when something explicitly asks: `mix ash_vault.rotate`, `AshVault.rotate_key!/2`
 @callback policy(scope :: term(), AshVault.Context.t()) :: AshVault.RotationPolicy.t()
 ```
 
-It returns a struct, not a decision:
+Return an `AshVault.RotationPolicy` struct.
 
 ```elixir
 %AshVault.RotationPolicy{
@@ -24,86 +23,81 @@ It returns a struct, not a decision:
 }
 ```
 
-`AshVault.RotationPolicy.due?/3` interprets it:
+`AshVault.RotationPolicy.due?/3` checks the strategy.
 
-* `:manual` and `:provider` → never due. Rotation is driven from outside.
-* `:age` with a `max_age` → due once `key_info.created_at` is older than
-  `now - max_age`, via `DateTime.shift/2` and `DateTime.compare/2`.
+* `:manual` and `:provider` are never due. You or your key store handle rotation.
+* `:age` is due when `key_info.created_at` is strictly earlier than
+  `now - max_age`. A key exactly at the cutoff isn't due yet.
 
-And `AshVault.Vault.Runtime` acts on it only when **both** hold:
+`AshVault.Vault.Runtime` checks both conditions before rotating.
 
 ```elixir
 if policy.rotate_on_write? and RotationPolicy.due?(policy, key_info) do
+  rotate_best_effort(key_info, scope, ctx, opts)
+else
+  key_info
+end
 ```
 
-So `rotate_on_write?` is the master switch and `strategy` is the schedule. A policy with
-`strategy: :age` but `rotate_on_write?: false` is a *description* of when you intend to
-rotate that nothing acts on automatically — which is a perfectly reasonable thing to
-return if a scheduled job reads it and calls `AshVault.rotate_key!/2` itself.
+Set `rotate_on_write?: true` to act on the schedule during writes. Leave it
+`false` if a job checks `due?/3` and calls `AshVault.rotate_key!/2` itself.
 
-`:provider` exists for key stores with their own rotation schedule (a KMS rotating on its
-own clock). AshVault does not rotate those; it just keeps reading whatever
-`current_key/1` returns.
+With `:provider`, your key store runs its own schedule. AshVault uses
+whatever key `current_key/1` returns.
 
 ## Failure modes that matter
 
 ### Rotation must never fail a write
 
-This is the load-bearing rule. `AshVault.Vault.Runtime` logs a warning and continues with
-the existing key when `rotate/1` fails:
+If `rotate/1` times out, `AshVault.Vault.Runtime` logs a warning and
+continues with the key it already fetched.
 
 ```
-AshVault: key rotation for scope "acme" failed (:timeout); continuing with the existing
-key for MyApp.Accounts.User.email
+AshVault: key rotation for scope sha256:822b33ad87c1 failed (:timeout);
+continuing with the existing key for MyApp.Accounts.User.email
 ```
 
-A key that is a day past its rotation date is a hygiene problem. A write that 500s
-because the key store was briefly slow is an outage. Do not build a policy that assumes
-rotation will succeed.
+The warning identifies the scope by its fingerprint. If a rotation request
+times out, check the current version before retrying. The provider may have
+committed the rotation.
 
 ### …except when the scope is destroyed
 
-There is exactly one failure that is *not* best-effort. If `rotate/1` answers
-`{:error, :destroyed}`, a write is racing a `destroy!` and the pre-destroy key is about to
-become unusable. Falling back to it would produce a write that "succeeds" while storing
-ciphertext nobody can ever read. The runtime raises `AshVault.Errors.KeyDestroyed`
-instead. You get this for free — just do not reimplement rotation in your own policy
-module and lose it.
+If `rotate/1` or the subsequent `current_key/1` returns `{:error, :destroyed}`,
+the runtime raises `AshVault.Errors.KeyDestroyed`. A write using the previous key
+would leave you with unreadable ciphertext. Let the runtime handle rotation
+so your policy keeps this protection.
 
 ### `policy/2` runs on every single write
 
-It is on the hot path. Return a module attribute; do not hit the network, the database, or
-a `GenServer` you might block on. If the policy needs external state, cache it (an ETS
-table refreshed by a periodic task) and read the cache here.
+Return a module attribute when you can. Avoid network calls, database queries
+and blocking `GenServer` calls. If the policy needs external state, refresh
+an ETS table periodically and read it here.
 
 ### `:age` needs a truthful `created_at`
 
-An `:age` policy is only as good as the provider's timestamps. A provider that fabricates
-`created_at: DateTime.utc_now()` when its metadata is unavailable produces a key that is
-never older than any `max_age`, so the policy silently never fires and nothing logs a
-reason. That is why the provider contract suite asserts `created_at` is stable across
-calls — see [Writing a key provider](writing-a-key-provider.md).
+If your provider substitutes `DateTime.utc_now()` for a missing timestamp,
+the key looks new on every write and rotation never fires. The contract
+suite checks that `created_at` stays stable across calls. See
+[Writing a key provider](writing-a-key-provider.md).
 
 ### Rotation is not re-encryption
 
-A policy that rotates hourly does not make yesterday's rows any more protected: they still
-carry `key_version: n` and still decrypt. Frequent rotation buys you a smaller blast
-radius for *future* writes and a shorter window for a leaked key — nothing more, unless
-you also re-encrypt. See [Rotation](../topics/rotation.md).
+Rotation limits how much new data you encrypt with the same key.
+Yesterday's rows still need yesterday's key until you re-encrypt them.
+See [Rotation](../topics/rotation.md).
 
 ### Rotating per write is not a security upgrade
 
-`max_age: Duration.new!(second: 0)` with `rotate_on_write?: true` mints a key version on
-every write. Some providers charge per version, some list them all in metadata, and
-`mix ash_vault.key_info` will print thousands of them. Every version has to be retained
-forever for old rows to decrypt, so this is a monotonically growing liability. Do not do
-it outside tests (where `AshVault.Test.Support.RotateOnWritePolicy` does exactly this, on
-purpose, to make the rotation path deterministic).
+`AshVault.Test.Support.RotateOnWritePolicy` sets `max_age: Duration.new!(second: 0)`
+and `rotate_on_write?: true` to exercise rotation on every write. Keep that
+setting in tests. Some providers charge per version, metadata grows with
+each version and old rows still need their original keys.
 
 ## A worked example
 
-Rotate at most once every 30 days, opportunistically on write, and never for scopes
-that are still in a trial:
+Rotate on the first write after the key passes 30 days. Leave trial scopes
+on manual rotation.
 
 ```elixir
 defmodule MyApp.RotationPolicy do
@@ -138,11 +132,9 @@ defmodule MyApp.RotationPolicy do
 end
 ```
 
-Two things worth noting about the signature. The `scope` is the resolved binary scope key,
-so this is where per-tenant policy belongs. The `AshVault.Context.t()` gives you the
-resource and field as well, if you want a shorter rotation period for one sensitive
-column than for the rest — though remember every version you mint has to be retained
-forever.
+Use the resolved `scope` to select a policy per tenant. `AshVault.Context.t()`
+also identifies the resource and field. A write to a sensitive field can
+trigger rotation sooner, but the new key version applies to the whole scope.
 
 ## Wiring it up
 
@@ -154,37 +146,32 @@ defmodule MyApp.Vault do
 end
 ```
 
-There is no resource-level rotation setting; the policy belongs to the vault, next to the
-provider whose keys it rotates.
+Configure the policy on the vault that owns the provider.
 
 ## The alternative: don't
 
-For most applications the honest answer is a scheduled job and the default `:manual`
-policy:
+If all tenants rotate on a fixed schedule, use a job with the default
+`:manual` policy.
 
 ```
 # once a quarter, per tenant
 mix ash_vault.rotate MyApp.Accounts.Organization --all-tenants MyApp.Accounts.list_tenant_ids/0 --yes
 ```
 
-This is easier to reason about, easier to audit, visible in your deploy logs, and does not
-put a policy decision on the write path. Write a rotation policy when you need rotation to
-be a property of the data rather than of your crontab.
+A scheduled job gives you a record of each run and keeps the work off the
+write path. Use a custom policy when the timing depends on the write.
 
 ## Testing it
 
-`test/ash_vault/rotation_policy_test.exs` is the model. Assert:
+Use `test/ash_vault/rotation_policy_test.exs` as a starting point.
 
-* `due?/3` for the boundary cases — exactly at `max_age`, one second either side — by
-  passing an explicit `now`, never `DateTime.utc_now()`;
-* `:manual` and `:provider` are never due, whatever the `created_at`;
-* a `nil` `created_at` is not due (it falls through to the catch-all clause rather than
-  raising);
-* end to end: encrypt, assert the stored envelope's `key_version` with
-  `AshVault.Envelope.decode/1` — do not infer it — then encrypt again and assert the
-  version moved (or did not);
-* a provider whose `rotate/1` fails does **not** fail the write. Use
-  `AshVault.Test.Support.FailingRotateProvider`.
+* Pass `due?/3` a fixed `now`. Test the cutoff and one second on either side.
+* Check that `:manual`, `:provider` and a missing `created_at` never trigger rotation.
+* Encrypt twice and inspect `key_version` with `AshVault.Envelope.decode/1`
+  after each write.
+* Use `AshVault.Test.Support.FailingRotateProvider` to check that an ordinary
+  rotation failure leaves the write intact. Check separately that
+  `{:error, :destroyed}` stops the write.
 
 ## Related
 

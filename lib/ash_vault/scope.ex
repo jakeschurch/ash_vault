@@ -2,14 +2,13 @@ defmodule AshVault.Scope do
   @moduledoc """
   Behaviour for resolving the *encryption scope* of an operation.
 
-  A scope is the blast radius of a key: everything sharing a scope shares key material,
-  and destroying a scope's key crypto-erases everything in it. For a multitenant
-  application the scope is the tenant; for a single-tenant application it is a constant.
+  Everything in a scope shares key material. Destroying a scope's keys erases
+  every encrypted value in that scope. Most multitenant apps use one scope per
+  tenant. Single-tenant apps can use a constant.
 
-  Implementations must return a value that is **stable across processes and releases** —
-  in practice a binary. Never derive a scope from `:erlang.term_to_binary/1` of a struct:
-  the term encoding is not guaranteed stable between OTP releases, and stored ciphertext
-  has to outlive OTP upgrades.
+  Return a binary that's **stable across processes and releases**. Avoid
+  `:erlang.term_to_binary/1` on a struct. Its encoding can change after an OTP
+  upgrade, leaving existing ciphertext under a scope you can no longer resolve.
 
   Built-in implementations: `AshVault.Scopes.AshTenant` and `AshVault.Scopes.Global`.
   """
@@ -21,21 +20,12 @@ defmodule AshVault.Scope do
   @callback resolve!(AshVault.Context.t()) :: term()
 
   @doc """
-  Describe a scope-shaped term for an operator-facing error, without reproducing it.
+  Describe an invalid scope without putting personal data in an error.
 
-  A scope term is, in practice, a tenant: a binary id, or the loaded record it was taken
-  from. Both are routinely PII — an email address, an organisation name — and an error
-  built from one travels wherever Ash sends errors: logs, Sentry, an APM trace. The
-  diagnosis an operator needs from a bad scope is the *shape* ("you returned a struct,
-  not a binary"), never the contents.
-
-  So structs are named and not printed, maps report their atom keys and not their
-  values, and everything else reports its type and size only.
-
-  `AshVault.Scopes.AshTenant.describe_tenant/1` builds on this with one extra clause: for
-  a struct it also says whether an `:id` was present-but-nil or absent, which is the
-  whole diagnosis of an unsupported *tenant* shape. That distinction is meaningless for a
-  scope that simply is not a binary, so it is not duplicated here.
+  A tenant ID or record could end up in logs and traces. This function reports
+  the struct name, atom keys of a map, or the type and size where applicable.
+  `AshVault.Scopes.AshTenant.describe_tenant/1` also distinguishes a missing
+  `:id` from one set to `nil` on a struct.
   """
   @spec describe(term()) :: binary()
   def describe(term) when is_binary(term), do: "a #{byte_size(term)}-byte binary"
@@ -57,23 +47,14 @@ defmodule AshVault.Scope do
   def describe(_term), do: "a term of an unsupported type"
 
   @doc """
-  A short, stable, non-reversing fingerprint of a scope key, for logs.
+  Return a stable fingerprint for logs.
 
-  A scope key is frequently PII — tenant ids are email addresses and organisation
-  slugs — so it must not be interpolated into a `Logger` line. But an operator reading
-  a log of rotation failures still has to tell *one* tenant's failures from *another's*,
-  and correlate them with a second occurrence an hour later. A truncated SHA-256 of the
-  scope key gives exactly that and nothing else: equal scopes fingerprint equally, and
-  the fingerprint does not reveal the id.
+  Use this to group events for the same scope without logging a tenant ID.
+  It returns `sha256:` followed by the first 12 hexadecimal digits of the
+  scope's SHA-256 digest. Anyone who knows a candidate ID can check for a
+  match, so treat the fingerprint as potentially identifying.
 
-  It is a log correlator, not a security boundary: the space of tenant ids is small
-  enough to enumerate, so anyone holding a candidate id can confirm a match. That is
-  fine — it removes the id from the log, which is what leaks.
-
-  Takes a resolved scope key, which `AshVault.Vault.Runtime` has already checked is a
-  binary. It is deliberately not total: a term that is not a scope key has no business
-  being fingerprinted as one, and `AshVault.Scope.describe/1` is the function for
-  reporting one that is not.
+  Pass a resolved binary scope. Use `describe/1` to report invalid scopes.
   """
   @spec fingerprint(binary()) :: binary()
   def fingerprint(scope) when is_binary(scope) do

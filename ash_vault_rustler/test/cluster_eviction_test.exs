@@ -1,12 +1,9 @@
 defmodule AshVaultRustler.ClusterEvictionTest do
   @moduledoc """
-  The branch that decides whether a `destroy!` is allowed to report success.
-
-  `AshVault.KeyProviders.Cached.evict_scope/1` fans out to `Node.list(:connected)`, which
-  is empty on a single node, so the whole `:erpc.multicall/5` path is skipped in an
-  ordinary test run. That is precisely the branch where "reporting success while a peer
-  still holds the key" would live, so it is tested directly against the shapes `:erpc`
-  actually produces rather than left to a cluster nobody stands up.
+  Check how `AshVault.KeyProviders.Cached.classify_evictions/2` handles each
+  reply from `:erpc.multicall/5`. A successful destroy requires a positive
+  acknowledgement from every connected node. `ClusterEvictionPeerTest` covers
+  the calls between nodes.
 
   Reference for the shapes: `:erpc.multicall/5` returns `{:ok, Result}`,
   `{:error, {:erpc, Reason}}`, `{:throw, Term}` or `{:exit, Reason}` per node.

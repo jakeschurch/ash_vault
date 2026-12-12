@@ -2,20 +2,17 @@ defmodule AshVaultRustler do
   @moduledoc """
   A Rust-backed key cache and AES-256-GCM cipher for AshVault.
 
-  Three things live here, and they are independent — take one, two or all three:
+  Use the components together or choose the ones your vault needs.
 
-    * `AshVaultRustler.KeyCache` — an `AshVault.KeyCache` backend whose eviction
-      **zeroes** the key bytes, rather than dropping a reference and hoping. Plugs into
-      `AshVault.KeyProviders.Cached` (and therefore into the vault's `cache:` option).
-    * `AshVaultRustler.Cipher` — AES-256-GCM in Rust, wire-compatible with
-      `AshVault.Ciphers.AES.GCM` in both directions, and able to work against an opaque
-      key handle.
-    * `AshVaultRustler.KeyProviders.Opaque` — imports a provider's binary keys into
-      `%AshVault.Key{}` handles that the native cipher uses directly.
+    * `AshVaultRustler.KeyCache` overwrites its copy of each key on eviction.
+      Select it as the backend in your vault's `cache:` option.
+    * `AshVaultRustler.Cipher` reads and writes the same envelopes as
+      `AshVault.Ciphers.AES.GCM` and can use opaque key handles.
+    * `AshVaultRustler.KeyProviders.Opaque` imports a provider's binary keys into
+      `%AshVault.Key{}` handles for the native cipher.
 
-  See the README for what this does and does not buy, and for the distribution story.
-
-  The parent `ash_vault` has no Rust dependency and never will; this package is optional.
+  The parent `ash_vault` package works without Rust. See the README for installation,
+  cache limits and supported platforms.
   """
 
   alias AshVaultRustler.Native

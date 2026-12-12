@@ -6,8 +6,9 @@ app runtime and a reachable provider.
 
 ## 1. Expand (ordinary migration)
 
-`encrypt :email` removes the `:email` attribute, so a plaintext `email` column and the field
-cannot coexist. Rename it out of the way and add the ciphertext column:
+`encrypt :email` replaces the attribute with a calculation. Rename the original
+column so the resource can still read it during backfill, then add the ciphertext
+column.
 
 ```elixir
 rename table(:users), :email, to: :legacy_email
@@ -63,7 +64,7 @@ Options: `--from ATTR`, `--batch-size N` (positive integer, default 500), `--ten
 - Pass `--tenant` or `--all-tenants` (not both) for a `scope :tenant` resource; omit both
   only for `scope :global`.
 
-## 4. Verify, then do not skip it
+## 4. Verify every row
 
 ```bash
 mix ash_vault.verify MyApp.Accounts.User email --tenant acme --sample 0
@@ -75,7 +76,7 @@ tenant before cut-over. Verification needs no update action or current data key.
 On a mismatch, keep both copies and investigate the write history. Never reset
 ciphertext from a potentially stale source. Reconcile and repeat full verification.
 
-## 5. Cut over (point of no return for that data)
+## 5. Switch readers and writers to the encrypted field
 
 Move every reader/writer, job, export and admin tool onto `:email` with a tenant. Load
 the calculation or use `decrypt_by_default`. Resume traffic after a clean verification.
@@ -86,8 +87,8 @@ resource) from jobs/scripts that read without a tenant.
 
 ## 6. Contract
 
-Drop `legacy_email` in a later migration; remove `backfill_from` and the `legacy_email`
-attribute in the same deploy.
+Drop `legacy_email` in a later migration. Remove `backfill_from` and the
+`legacy_email` attribute in the same deploy.
 
 Backups taken before this migration still hold plaintext, and crypto-erasure cannot reach
 them. Age them out if historical plaintext matters.

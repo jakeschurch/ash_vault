@@ -1,24 +1,20 @@
 # Key purposes and MACs
 
-A vault encrypts, and it can also **authenticate**: compute a message authentication
-code (MAC) over some bytes so that anyone holding the vault can later check that the
-bytes are exactly what was signed, for exactly this tenant, resource and field. Signed
-URLs, opaque API tokens, unforgeable record references and [macaroons](macaroons.md)
-are all built from that one operation.
-
-MACs get their own keys. This guide covers the keyring split that makes that safe, the
-vault API, and what each error means.
+Use a message authentication code (MAC) to check whether someone changed a
+value you signed. A vault binds the tag to a tenant, resource and field. You
+can use it for signed URLs, API tokens, record references and
+[macaroons](macaroons.md).
 
 ## Two keyrings per scope
 
-Every scope has one keyring per **purpose**:
+Each scope has separate keyrings for encryption and authentication.
 
 | Purpose | Used by | Callbacks |
 |---|---|---|
 | `:data` | `AshVault.Cipher` — encrypting fields | `current_key/1`, `get_key/2`, `rotate/1` |
 | `:mac` | `AshVault.Mac` — `mac!/2`, `verify_mac!/4` | `current_key/2`, `get_key/3`, `rotate/2` |
 
-The rules for the `:mac` keyring are the rules for the `:data` keyring, plus separation:
+The provider manages the MAC keyring independently.
 
 * **Minted on first use** at version 1, from its own random bytes. A `:mac` key is never
   a `:data` key, never the lookup key, and never derived from either. It is always 32
@@ -30,9 +26,9 @@ The rules for the `:mac` keyring are the rules for the `:data` keyring, plus sep
 * **One tombstone covers both.** `destroy!/1` destroys every purpose. Afterwards every
   tag the scope ever issued answers `KeyDestroyed`, and neither keyring re-mints.
 
-The `:data` arity forms are unchanged. A provider written before purposes existed keeps
-working for encryption exactly as before; it simply cannot MAC (see
-[Writing a key provider](../how-to/writing-a-key-provider.md#serving-the-mac-purpose)).
+Existing providers with only the original data callbacks still support
+encryption. To add MAC support, see
+[Writing a key provider](../how-to/writing-a-key-provider.md#serving-the-mac-purpose).
 
 ## Using it
 
@@ -49,13 +45,14 @@ ctx = %AshVault.Context{
 :ok = MyApp.Vault.verify_mac!(invite_id, version, tag, ctx)
 ```
 
-`mac!/2` returns the key version alongside the tag; store or transmit both. `tag` is 32
-raw bytes. Encode it however your transport needs (`Base.url_encode64/2` for a URL).
+Keep both the key version and the 32-byte tag returned by `mac!/2`. Encode the
+tag for your transport, for example with `Base.url_encode64/2` for a URL.
 
-The tag is bound to the scope, resource and field through the same associated data
-encryption uses (the scope comes from the context through the vault's `AshVault.Scope`,
-`AshVault.Scopes.AshTenant` by default), so a tag minted for one tenant, resource or field never verifies for
-another. Rotation is a vault call:
+Verification needs the same scope, resource and field used to sign the value.
+The vault resolves the scope from the context using its `AshVault.Scope`
+implementation, which defaults to `AshVault.Scopes.AshTenant`.
+
+To rotate the signing key, pass `purpose: :mac`.
 
 ```elixir
 {:ok, new_version} = MyApp.Vault.rotate!(org_id, purpose: :mac)
@@ -121,14 +118,12 @@ always wins:
 | `AshVault.Errors.ProviderForbidden` | the provider refused the request (`403`) | configuration fault; nothing was decided |
 | `AshVault.Errors.PurposeUnsupported` | the provider has no `:mac` keyring | configuration fault |
 
-An outage is never reported as a bad tag, and a bad tag is never reported as an outage.
-Do not collapse `ProviderUnavailable` into "deny and forget": a caller that treats an
-outage as an invalid token will log a forgery that never happened.
+Retry `ProviderUnavailable`. Logging it as a bad tag would report a forgery
+when the provider couldn't verify the token.
 
-Errors and telemetry never carry the tag or the data. A tag is a bearer credential.
-
-Comparison is constant-time: `HmacSha256` uses `:crypto.hash_equals/2`, and
-`OpenBaoTransit` delegates the comparison to OpenBao.
+Treat a tag as a bearer credential. Errors and telemetry omit both the tag
+and the signed data. `HmacSha256` compares tags in constant time with
+`:crypto.hash_equals/2`. `OpenBaoTransit` delegates comparison to OpenBao.
 
 ## Related
 

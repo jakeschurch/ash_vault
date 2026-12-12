@@ -1,19 +1,16 @@
 # Writing a scope
 
-A scope is the **blast radius of a key**. Everything sharing a scope shares key material,
-and destroying that scope's key crypto-erases all of it at once. Choosing the scope is
-therefore the most consequential design decision in an AshVault deployment: it decides
-what "delete this customer's data" can mean.
+What data should disappear together when a customer asks you to delete it?
+Give that data one scope. Destroying a scope's keys erases every encrypted
+value that depends on them.
 
-AshVault ships two implementations:
+* `AshVault.Scopes.AshTenant` is the default. Each Ash tenant gets its own
+  keyring.
+* `AshVault.Scopes.Global` always returns `"global"`. Rotation and erasure
+  apply to the whole application.
 
-* `AshVault.Scopes.AshTenant` — one key lineage per Ash tenant. The default, and the right
-  answer for almost every multitenant application.
-* `AshVault.Scopes.Global` — the constant `"global"`. One key lineage for the whole
-  application; rotation and erasure are application-wide.
-
-You write your own when the unit of erasure is neither of those — per-user in a
-single-tenant app, per-row for a data-retention regime, per-region for a residency one.
+Write a scope if you need a different unit of erasure, such as one user
+in a single-tenant app, a row or a region.
 
 ## The contract
 
@@ -21,34 +18,31 @@ single-tenant app, per-row for a data-retention regime, per-region for a residen
 @callback resolve!(AshVault.Context.t()) :: term()
 ```
 
-One function. It receives the context of the operation and returns the scope key, or
-raises `AshVault.Errors.MissingScope` if it cannot.
+Return a binary scope key from the operation's context. Raise
+`AshVault.Errors.MissingScope` if you can't resolve one.
 
 ### The scope key must be a stable binary
 
-`AshVault.Vault.Runtime` enforces the binary part in one place, right after
-`resolve!/1` returns:
+`AshVault.Vault.Runtime` raises `AshVault.Errors.InvalidScope` if
+`resolve!/1` returns anything other than a binary.
 
 ```
-MyApp.Scopes.PerUser.resolve!/1 returned {:user, "u_1"}, which is not a binary.
+MyApp.Scopes.PerUser.resolve!/1 returned a 2-tuple, which is not a binary.
 
 AshVault scope keys must be binaries: they name key material in the provider and are
 bound into every ciphertext's associated data, so they have to be stable across
 processes, releases and OTP upgrades.
 ```
 
-That is `AshVault.Errors.InvalidScope`. The *stable* part it cannot enforce, and it
-matters more. The scope key is used for two things at once:
+Your code has to keep the value stable. The scope names the provider's
+keyring and tombstone. It's also part of the associated data (AAD)
+authenticated with each value, along with the resource and field.
 
-1. it names key material and the tombstone in the provider, and
-2. it is interpolated into the AAD of every ciphertext:
-   `"ashvault:v1|" <> scope <> "|" <> inspect(resource) <> "|" <> field`.
+If the scope changes for the same subject, the provider looks in the wrong
+place for the tombstone and can create a new keyring. Even with the original
+key, the new AAD won't authenticate the old ciphertext.
 
-So a scope key that changes value for the same logical subject is a double failure: the
-tombstone moves (the scope **resurrects** with a freshly minted key) and the AAD no longer
-matches (every existing ciphertext fails to authenticate).
-
-Concretely, never do this:
+Avoid these two ways of deriving a scope.
 
 ```elixir
 # WRONG — :erlang.term_to_binary/1 output is not guaranteed stable across OTP releases
@@ -58,39 +52,41 @@ def resolve!(ctx), do: :erlang.term_to_binary(ctx.ash_context.tenant)
 def resolve!(ctx), do: Base.encode16(:crypto.hash(:sha256, ctx.ash_context.tenant.name))
 ```
 
-Do this instead: derive from an immutable identifier and stringify.
+Start with an immutable ID. Here's the successful case for an ID passed
+in the source context. The complete example below handles missing IDs.
 
 ```elixir
-def resolve!(ctx), do: "user:" <> to_string(id)
+def resolve!(%AshVault.Context{ash_context: %{source_context: %{user_id: id}}})
+    when is_binary(id) or is_integer(id) do
+  "user:" <> to_string(id)
+end
 ```
 
-A prefix is worth adding. It keeps two different scope kinds from colliding in the same
-provider namespace, and it makes a directory listing or a `bao list transit/keys`
-legible.
+A prefix keeps different kinds of scope distinct in a shared provider and
+makes the names easier to recognise in a directory or `bao list transit/keys`.
 
 ### `Ash.ToTenant` normalization
 
-Ash hands you the **raw** tenant. It may be a binary, an integer, an atom, or a whole
-`%Organization{}` struct — `Ash.Changeset`'s `:tenant` field is deliberately not
-normalized. Two callers passing the same logical tenant in different shapes must produce
-the same scope key, or one of them cannot read the other's rows.
+A caller can pass a tenant id or a whole `%Organization{}` struct. The
+`:tenant` field on `Ash.Changeset` keeps the original value. Your resolver
+must return the same scope for both forms so callers can read each other's rows.
 
-`AshVault.Scopes.AshTenant.to_scope_key/2` handles this:
+`AshVault.Scopes.AshTenant.to_scope_key/2` handles the common cases.
 
 * a binary is used as-is,
 * an atom or integer is stringified,
 * a struct with a non-nil `:id` is reduced to the stringified id,
 * anything else raises `MissingScope` with `reason: :unsupported_tenant_shape`.
 
-That last branch is worth copying. The naive thing is to fall through to the
-missing-tenant error, which tells an operator who *did* pass a tenant to go and find the
-tenant they did not forget:
+Distinguish a missing tenant from one you can't interpret. Describe its
+shape in the error so the operator can fix the input without logging
+customer data.
 
 ```
 Cannot encrypt MyApp.Accounts.User.email because the tenant is of a shape
 AshVault.Scopes.AshTenant cannot turn into a stable scope key.
 
-Received: %{org: "acme"}
+Received: a map with keys [:org]
 
 A tenant was present — this is not a missing-tenant error. Accepted shapes are:
 
@@ -109,22 +105,18 @@ and its id land on the same key.
 
 ## Failure modes that matter
 
-* **Never fall back to a default scope.** A `resolve!/1` that returns `"global"` when no
-  tenant is present will silently encrypt tenant data under the shared key, and that data
-  survives the tenant's erasure. A missing scope is an error, full stop — which is why
-  there is no `context \\ nil` default anywhere in AshVault.
-* **Never make the scope depend on the actor** unless the actor *is* the scope. If the
-  scope varies with who is reading, the AAD varies too, and a row written by one user
-  cannot be read by another.
-* **Do not put the field or resource in the scope key.** They are already in the AAD. Adding
-  them to the scope multiplies your provider keys by your column count for no gain, and
-  makes erasure per-column instead of per-subject.
-* **Per-row scopes cost one provider key per row.** That is the honest price of row-level
-  crypto-erasure, and for some providers it is prohibitive. Measure before committing.
-* **Read the context defensively.** `ash_context` is a normalized map on the Ash paths
-  (`%{tenant:, actor:, source_context:, phase:}`) but the crypto core promises no more
-  than "a map, a struct, or `nil`" — a plain map works, which is what direct vault calls
-  and tests use.
+* **Fail if the tenant is missing.** Falling back to `"global"` puts tenant
+  data under a shared key. That data would survive the tenant's erasure.
+* **Only use the actor when the actor is the scope.** Otherwise a different
+  reader gets different AAD and can't decrypt the row.
+* **Keep the field and resource out of the scope key.** They're already in
+  the AAD. Including them creates a keyring per field and makes it harder to
+  erase a subject in one operation.
+* **Estimate the cost of per-row erasure.** Each row needs its own keyring.
+  Check your provider's limits and pricing first.
+* **Check the context you receive.** Ash passes `ash_context` as a map with
+  `:tenant`, `:actor`, `:source_context` and `:phase`. Direct vault callers
+  and tests can pass a map, a struct or `nil`.
 
 ## A worked example
 
@@ -177,7 +169,7 @@ defmodule MyApp.Scopes.PerUser do
                 field: context.field,
                 scope_module: __MODULE__,
                 reason: :unsupported_tenant_shape,
-                tenant: inspect(other, limit: 5, printable_limit: 128, structs: false)
+                tenant: AshVault.Scope.describe(other)
               )
     end
   end
@@ -245,19 +237,15 @@ a *restatement* rather than an inference.
 
 ## Testing it
 
-`test/ash_vault/scopes/ash_tenant_test.exs` is the model. Assert:
+Use `test/ash_vault/scopes/ash_tenant_test.exs` as a starting point.
 
-* every shape you accept maps to the key you expect, and two shapes of the same subject
-  map to the **same** key;
-* a missing subject raises `MissingScope`, and `Exception.message/1` on it reads the way
-  you want at 3am;
-* a shape you do not accept raises `MissingScope` with `reason: :unsupported_tenant_shape`
-  and *not* the missing-subject message;
-* an end-to-end vault roundtrip through a vault configured with your scope, plus a
-  cross-scope decrypt that fails with `AshVault.Errors.CiphertextIntegrityFailed`. Use a
-  fixed-key provider for that last one (see `AshVault.Test.Support.FixedKeyVault`) — with
-  per-scope keys the failure could be the key differing rather than the AAD binding, and
-  the test would not prove what it claims.
+* Check each input form. A struct and its id should resolve to the same scope.
+* Verify that a missing subject raises `MissingScope` and that an unsupported
+  tenant shape raises it with `reason: :unsupported_tenant_shape`.
+* Encrypt and decrypt through a vault configured with your scope. Then
+  change only the scope and check for `AshVault.Errors.CiphertextIntegrityFailed`.
+  Use `AshVault.Test.Support.FixedKeyVault` to keep the key constant. That
+  isolates the AAD check.
 
 ## Related
 

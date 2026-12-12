@@ -1,22 +1,15 @@
 defmodule AshVaultRustler.ClusterEvictionPeerTest do
   @moduledoc """
-  `AshVault.KeyProviders.Cached.evict_scope/2` driven across a **real** cluster.
+  Exercise `AshVault.KeyProviders.Cached.evict_scope/2` across connected nodes.
+  The companion `ClusterEvictionTest` checks individual reply shapes. These tests
+  verify that eviction reaches every peer and waits for each acknowledgement.
 
-  `AshVaultRustler.ClusterEvictionTest` covers `classify_evictions/2` against every shape
-  `:erpc` produces, which is the decision. It cannot cover the four lines that *reach*
-  that decision: `Node.list(:connected)` is empty on a single node, so the
-  `:erpc.multicall/5` call is skipped entirely in an ordinary run. Those four lines are
-  where "reported success while a peer still holds the key" would live, and the whole
-  crypto-erasure guarantee of this provider is that they cannot.
+  Load `AshVaultRustler.Test.EvictStub` on each peer with `:code.load_binary/3`.
+  Each node reads its response from its own `:persistent_term`, so one can fail
+  while the other succeeds.
 
-  So this file stands up actual peer nodes with `:peer.start_link/1`, connects them, and
-  evicts. Each peer runs `AshVaultRustler.Test.EvictStub` as its cache backend — pushed
-  over with `:code.load_binary/3` rather than by booting the application there, because
-  the property under test is the fan-out, not the cache. The stub reads its answer from
-  the peer's own `:persistent_term`, so one peer can acknowledge while another refuses.
-
-  `async: false`, and every node name is randomized: `Node.list(:connected)` is VM-global
-  state, and a neighbouring suite's cluster would otherwise be fanned out to as well.
+  `Node.list(:connected)` is VM-wide. Run serially and randomize node names to
+  keep other suites out of the eviction calls.
   """
 
   use ExUnit.Case, async: false
