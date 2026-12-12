@@ -50,13 +50,17 @@ Add `:ash_vault` to `import_deps` in `.formatter.exs`.
   column. Never add a plaintext `email` column by hand.
 - Writes still take `email` as an action input; `AshVault.Changes.Encrypt` encrypts it in a
   `before_action` hook (in `atomic/3` for atomic updates) and scrubs the plaintext from the
-  changeset.
+  changeset. Omit an encrypted argument to preserve its value on update. Passing `nil`
+  explicitly fails for a field declared with `allow_nil?: false`.
 - Reads: `email` is a calculation. Load it (`Ash.Query.load(query, [:email])`) or list it in
   `decrypt_by_default [:email]`. An unloaded field is `%Ash.NotLoaded{}`, not a value.
 - **Do not** filter, sort, aggregate or add identities/custom indexes on an encrypted field.
   The calculation is `filterable?: false, sortable?: false` and ciphertext is randomized.
   Identities or custom indexes naming an encrypted field are a compile-time DSL error.
-- **Do not** reference `:email` in `upsert_fields`; use `:encrypted_email` or omit it.
+- Omit `upsert_fields` or list the backing columns. For searchable email, use
+  `[:encrypted_email, :email_lookup]`. For ordinary encryption, use `[:encrypted_email]`.
+  The plaintext name `:email` is a calculation. If an upsert clears the ciphertext
+  during migration, include the declared `backfill_from` column too.
 
 `encrypt :email, stored_as: :vault_email` keeps the public calculation and write input
 named `email`, but stores only `encrypted_vault_email` and retains `vault_email` in its

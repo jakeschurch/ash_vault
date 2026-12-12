@@ -32,6 +32,15 @@ defmodule AshVault.Test.CompositeLegacyCredential do
 
   actions do
     defaults [:read, create: [:group, :part, :org_id, :token]]
+
+    read :all_groups do
+      multitenancy :allow_global
+
+      prepare fn query, _ ->
+        send(query.context.test_pid, {:group_read, query.tenant})
+        query
+      end
+    end
   end
 
   policies do

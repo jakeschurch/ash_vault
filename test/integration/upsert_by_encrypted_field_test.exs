@@ -259,13 +259,25 @@ defmodule AshVault.UpsertByEncryptedFieldTest do
       assert after_ciphertext == before_ciphertext, "the ciphertext was silently not updated"
     end
 
+    test "a split override is rejected before a conflicting row changes", %{org: org} do
+      upsert!(SearchUser, org, %{name: "before", email: "split@example.com"})
+      before = rows(org)
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               upsert(SearchUser, org, %{name: "after", email: "split@example.com"},
+                 upsert_fields: [:name, :encrypted_email]
+               )
+
+      assert rows(org) == before
+    end
+
     test "naming the generated attributes works", %{org: org} do
       _ = upsert!(SearchUser, org, %{name: "before", email: "uf2@example.com"})
       [[_, _, before_ciphertext, _]] = rows(org)
 
       _ =
         upsert!(SearchUser, org, %{name: "after", email: "uf2@example.com"},
-          upsert_fields: [:name, :encrypted_email]
+          upsert_fields: [:name, :encrypted_email, :email_lookup]
         )
 
       [[_, name, after_ciphertext, _]] = rows(org)

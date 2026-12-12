@@ -56,6 +56,49 @@ defmodule AshVault.UniqueOnEtsTest do
     end
   end
 
+  defmodule RequiredUser do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshVault.UniqueOnEtsTest.Domain,
+      data_layer: Ash.DataLayer.Ets,
+      extensions: [AshVault]
+
+    ets do
+      private? true
+    end
+
+    ash_vault do
+      vault AshVault.Test.Support.GlobalVault
+      scope :global
+      encrypt :email, searchable?: true, normalize: {__MODULE__, :normalize, []}
+      encrypt :handle, searchable?: true
+    end
+
+    def normalize("bad"), do: nil
+    def normalize(email), do: email
+
+    attributes do
+      attribute :id, :integer, primary_key?: true, allow_nil?: false, public?: true
+      attribute :email, :string, allow_nil?: false, public?: true
+      attribute :handle, :string, public?: true
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, create: :*]
+
+      create :upsert do
+        upsert? true
+        upsert_fields [:encrypted_email]
+      end
+
+      update :update do
+        primary? true
+        require_atomic? false
+      end
+    end
+  end
+
   setup do
     start_supervised!({Memory, name: Memory})
     :ok
@@ -65,6 +108,61 @@ defmodule AshVault.UniqueOnEtsTest do
     EtsUniqueUser
     |> Ash.Changeset.for_create(:create, %{email: email})
     |> Ash.create()
+  end
+
+  describe "required searchable values" do
+    setup do
+      user = Ash.create!(RequiredUser, %{id: 1, email: "original", handle: "handle"})
+      {:ok, user: user}
+    end
+
+    test "omission is a no-op but explicit nil fails for ordinary and atomic changes", %{
+      user: user
+    } do
+      assert {:ok, _} = Ash.update(user, %{})
+      change = Ash.Changeset.for_update(user, :update, %{email: nil})
+
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.Required{field: :email}]}} =
+               Ash.update(change)
+
+      assert {:error, %Ash.Error.Changes.Required{field: :email}} =
+               AshVault.Changes.Encrypt.atomic(
+                 change,
+                 [field: :email],
+                 %Ash.Resource.Change.Context{}
+               )
+
+      assert Ash.read_one!(RequiredUser, load: [:email]).email == "original"
+    end
+
+    test "a nil normalization result cannot erase a non-nil value", %{user: user} do
+      assert {:error, %Ash.Error.Invalid{errors: [%AshVault.Errors.LookupNormalizationFailed{}]}} =
+               Ash.update(user, %{email: "bad"})
+
+      assert Ash.read_one!(RequiredUser, load: [:email]).email == "original"
+    end
+
+    test "primary-key upsert keeps the lookup in sync and rejects split overrides" do
+      action = Ash.Resource.Info.action(RequiredUser, :upsert)
+      assert action.upsert_fields == [:encrypted_email, :email_lookup]
+
+      for fields <- [
+            [:email_lookup],
+            [:encrypted_email],
+            [:encrypted_handle],
+            {:replace_all_except, [:email_lookup]}
+          ] do
+        assert {:error, %Ash.Error.Invalid{}} =
+                 Ash.create(RequiredUser, %{id: 1, email: "new"},
+                   action: :upsert,
+                   upsert_fields: fields
+                 )
+      end
+
+      Ash.create!(RequiredUser, %{id: 1, email: "new"}, action: :upsert)
+      assert [] = RequiredUser |> AshVault.Query.filter_by(:email, "original") |> Ash.read!()
+      assert [%{id: 1}] = RequiredUser |> AshVault.Query.filter_by(:email, "new") |> Ash.read!()
+    end
   end
 
   describe "with pre_check_with" do

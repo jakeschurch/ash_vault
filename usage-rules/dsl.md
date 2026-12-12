@@ -44,7 +44,7 @@ constraints, `allow_nil?` and `public?` are preserved on the decrypt calculation
 | `unique?` | `false` | Unique identity `<name>_lookup_unique` on the token, per tenant. Requires `searchable?` |
 | `pre_check_with` | none | Ash domain to pre-check the unique identity against. Required for `unique?` on ETS/Mnesia; costs a read per write |
 | `normalize` | `:none` | `:none`, `:downcase`, `:downcase_trim`, `{Mod, :fun, extra_args}`, or a 1-arity fun. Must return a binary |
-| `backfill_from` | none | Existing plaintext attribute to read during `mix ash_vault.backfill` |
+| `backfill_from` | none | Plaintext source for backfill. With `encrypt_nil?: false`, clearing the field also clears this attribute. |
 
 `decrypt_for: [CheckModule]` supplies a native SimpleCheck with normalized tenant,
 resource, field, phase, source context and action. The top-level tenant is the same raw

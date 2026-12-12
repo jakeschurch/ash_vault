@@ -82,16 +82,17 @@ Three properties follow, and all three are enforced, not merely documented:
   `AshVault.KeyProviders.Memory`, `AshVault.KeyProviders.Local` and
   `AshVault.KeyProviders.OpenBao` all implement it.
 
-### Rotating a lookup key is a backfill, not a rotation
+### Changing a lookup key
 
-There is deliberately no `rotate_lookup_key` anywhere. Changing the lookup key
-invalidates every stored token, so it is a data migration:
+Changing a lookup key invalidates all existing tokens under that key.
+`mix ash_vault.backfill --lookup` skips populated tokens. AshVault provides no
+automatic lookup-key migration.
 
-```bash
-mix ash_vault.backfill MyApp.Accounts.User email --tenant acme --lookup
-```
-
-See [Migration](#migration) below.
+Plan a coordinated rebuild for every affected resource and field. Pause writes and
+equality lookups, retain the old key and tokens for rollback, and compute replacement
+tokens from the authoritative values in a separate column. Validate completeness,
+lookup results and uniqueness under the replacement key before switching all clients
+and indexes together. Resume traffic only after the switch is verified.
 
 ## Querying
 
@@ -281,13 +282,16 @@ Four behaviours to know before you use it:
   attribute that is changing", the list empties, and the empty case falls back to the
   conflict keys — producing `DO UPDATE SET "org_id" = EXCLUDED."org_id", "email_lookup" =
   EXCLUDED."email_lookup"`, an update that writes the row's own key back over itself. The
-  ciphertext is silently not updated. Write `upsert_fields: [:encrypted_email]`, or leave
-  the option out and take the default, which is correct.
+  ciphertext is silently not updated. Omit the option or use
+  `upsert_fields: [:encrypted_email, :email_lookup]`. When an upsert conflicts on a
+  primary key, changing the ciphertext alone would leave the old email searchable.
+  AshVault adds the lookup column to an action's replacement list when it lists the
+  ciphertext. Call-site overrides must include both columns or neither.
 
 Changing `normalize:` after rows exist interacts with this exactly as it does with every
 other lookup: the old rows hash to different tokens, `ON CONFLICT` stops firing for them,
-and an "upsert" inserts a second row for an address that is already there. It is a
-backfill, not a rotation — see [Migration](#migration).
+and an "upsert" inserts a second row for an address that is already there. Plan a
+coordinated rebuild. The [migration task](#migration) only fills missing tokens.
 
 ### `Ash.get/3` by the generated identity
 
@@ -399,9 +403,8 @@ library and an ordinary dependency of the example application.
 
 ## Migration
 
-`--lookup` covers two situations: an already-encrypted field that has just been given
-`searchable?: true`, and a deliberate re-keying of the provider's lookup secret. It does
-**not** cover a changed `normalize:` — see the warning above.
+`--lookup` fills **missing** tokens on a field that already holds ciphertext.
+It cannot replace stale tokens or repair a changed `normalize:`.
 
 To make an existing encrypted field searchable:
 
@@ -414,8 +417,8 @@ To make an existing encrypted field searchable:
 
 Like the ciphertext backfill it is resumable and idempotent with no state file: it selects
 only rows whose token `IS NULL` and whose ciphertext `IS NOT NULL`, so a second run is a
-no-op. `--verify` does not apply — an HMAC is one-way, so there is nothing to decrypt and
-compare — and is refused rather than silently ignored.
+no-op. Run `--verify` separately if you still have the plaintext source. It checks
+both the decrypted value and the recomputed token.
 
 ## The equality-leakage tradeoff, stated plainly
 

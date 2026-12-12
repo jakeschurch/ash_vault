@@ -61,7 +61,9 @@ defmodule AshVault.Dsl do
       ],
       backfill_from: [
         type: :atom,
-        doc: "Existing plaintext attribute to read during a migration backfill."
+        doc:
+          "Plaintext source for a migration. With `encrypt_nil?: false`, clearing the " <>
+            "field also clears this attribute to keep backfill retries safe."
       ],
       legacy: [
         type: {:or, [:atom, {:tuple, [:atom, :keyword_list]}]},

@@ -16,7 +16,7 @@ defmodule AshVault.Preparations.PreferVaultCopy do
   not copied. Missing, duplicate or changed rows fail closed. Pagination has already
   selected the chunk, so its offset/cursor is not applied a second time. Supplied-record
   loads retain `query_for: :load` and cannot acquire fresh-read authority. The context
-  marker bounds this preparation to one sibling read per selected field and tenant chunk.
+  marker bounds this preparation to one sibling read per selected field and tenant.
 
   Skipped:
 
@@ -63,8 +63,28 @@ defmodule AshVault.Preparations.PreferVaultCopy do
   defp prefer(query, records, opts, actor) do
     if selected?(query, opts[:field]) do
       records
-      |> Enum.chunk_by(&tenant_of(query, &1))
-      |> Enum.reduce_while({:ok, []}, &load_chunk(&1, &2, query, opts, actor))
+      |> Enum.group_by(&tenant_of(query, &1))
+      |> Enum.reduce_while({:ok, %{}}, fn {tenant, chunk}, {:ok, groups} ->
+        case load_chunk(chunk, tenant, query, opts, actor) do
+          {:ok, loaded} -> {:cont, {:ok, Map.put(groups, tenant, loaded)}}
+          {:error, error} -> {:halt, {:error, error}}
+        end
+      end)
+      |> case do
+        {:ok, groups} ->
+          # Both group_by and match_records preserve order within a tenant.
+          {preferred, _} =
+            Enum.map_reduce(records, groups, fn record, groups ->
+              tenant = tenant_of(query, record)
+              [fresh | rest] = Map.fetch!(groups, tenant)
+              {swap(fresh, opts[:field], opts[:vault_field]), Map.put(groups, tenant, rest)}
+            end)
+
+          {:ok, preferred}
+
+        error ->
+          error
+      end
     else
       {:ok, records}
     end
@@ -83,25 +103,16 @@ defmodule AshVault.Preparations.PreferVaultCopy do
     end
   end
 
-  defp load_chunk(chunk, {:ok, acc}, query, opts, actor) do
-    vault_field = opts[:vault_field]
-    tenant = tenant_of(query, hd(chunk))
-
+  defp load_chunk(chunk, tenant, query, opts, actor) do
     load_query =
       query.resource
       |> Ash.Query.set_domain(query.domain)
       |> Ash.Query.set_context(Map.drop(query.context, [:private]))
       |> Ash.Query.set_context(%{@loading => true})
       |> Ash.Query.for_read(query.action.name, query.arguments, actor: actor, tenant: tenant)
-      |> Ash.Query.load(vault_field)
+      |> Ash.Query.load(opts[:vault_field])
 
-    case retrieve(chunk, load_query, query, opts) do
-      {:ok, loaded} ->
-        {:cont, {:ok, acc ++ Enum.map(loaded, &swap(&1, opts[:field], vault_field))}}
-
-      {:error, error} ->
-        {:halt, {:error, error}}
-    end
+    retrieve(chunk, load_query, query, opts)
   end
 
   defp retrieve(chunk, load_query, query, opts) do
