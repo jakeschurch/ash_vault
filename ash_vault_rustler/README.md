@@ -10,8 +10,8 @@ already returned to Elixir can still live on the BEAM heap.
 ```elixir
 def deps do
   [
-    {:ash_vault, "~> 0.3.1"},
-    {:ash_vault_rustler, "~> 0.3.1"}
+    {:ash_vault, "~> 0.3.2"},
+    {:ash_vault_rustler, "~> 0.3.2"}
   ]
 end
 ```
@@ -214,7 +214,7 @@ Artifacts cover Linux GNU and musl, plus macOS, on x86_64 and aarch64. Each uses
    Also dispatch **NIF release** from the branch with the same version. This runs
    cipher and cache tests against each packaged archive, using Alpine for musl.
    A branch run uploads CI artifacts only.
-2. Push the matching `v<version>` tag, for example `v0.3.1`. The release workflow tests
+2. Push the matching `v<version>` tag, for example `v0.3.2`. The release workflow tests
    both packages, builds all six NIF artifacts and publishes `ash_vault` to Hex.
 3. The workflow generates checksums from the published artifacts, includes them
    in the Rustler package and pushes `release/nif-checksum-v<version>`. If GitHub

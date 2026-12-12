@@ -78,6 +78,12 @@ mix ash_vault.backfill MyApp.Account vault_api_key --tenant acme
 mix ash_vault.verify   MyApp.Account vault_api_key --tenant acme
 ```
 
+On PostgreSQL, backfill encrypts the batch before locking its rows. It then
+reads the legacy values again under lock and compares them with the original
+values. This lets you backfill types such as Cloak that generate different
+ciphertext each time. If a value changed or another writer filled a copy,
+pause writers and rerun the batch.
+
 ## Rollback
 
 The legacy column is kept current by every write, so an older release keeps working.

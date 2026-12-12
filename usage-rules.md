@@ -98,6 +98,9 @@ encrypt :api_key, legacy: MyApp.Encrypted.Binary, decrypt_for: [MyApp.Checks.Sys
   so an `only:` entry never admits them. Existing `DecryptFor.allowed?/3` callers retain
   action-only context; `allowed?/4` accepts additional context.
 - Backfill/verify the copy by its stored name: `--field vault_<field>`.
+- For randomized legacy types such as Cloak, use a data layer with transactions
+  and `FOR UPDATE` row locks. Backfill compares decoded values under lock.
+  If a concurrent edit stops the batch, pause writers and retry.
 - Legacy siblings use a native read with the original action, arguments, actor, tenant,
   public context, filter and lock, bounded to the selected rows' primary keys. Native
   preparations and field authorization run again; keep preparations safe to repeat.
