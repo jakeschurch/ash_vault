@@ -76,6 +76,8 @@ defmodule AshVault.MixProject do
           AshVault,
           AshVault.Dsl,
           AshVault.Info,
+          AshVault.Query,
+          AshVault.Lookup,
           AshVault.Encrypted,
           AshVault.Serializer,
           AshVault.Telemetry
@@ -145,7 +147,9 @@ defmodule AshVault.MixProject do
           AshVault.KeyProvider,
           AshVault.KeyProviders.Memory,
           AshVault.KeyProviders.Local,
+          AshVault.KeyProviders.Cached,
           AshVault.KeyProviders.OpenBao,
+          AshVault.KeyProviders.OpenBaoTransit,
           AshVault.KeyProviders.OpenBao.KubernetesAuth
         ],
         Scopes: [

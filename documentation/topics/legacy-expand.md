@@ -73,8 +73,8 @@ The copy is an ordinary encrypted field named `stored_as`, backfilled from the l
 attribute:
 
 ```bash
-mix ash_vault.backfill --resource MyApp.Account --field vault_api_key --tenant acme
-mix ash_vault.verify   --resource MyApp.Account --field vault_api_key --tenant acme
+mix ash_vault.backfill MyApp.Account vault_api_key --tenant acme
+mix ash_vault.verify   MyApp.Account vault_api_key --tenant acme
 ```
 
 ## Rollback

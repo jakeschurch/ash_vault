@@ -168,7 +168,7 @@ ciphertext.
 * [Rotation](documentation/topics/rotation.md) — rotation vs re-encryption vs erasure
 * [Crypto-erasure](documentation/topics/crypto-erasure.md) — the guarantee, the tombstone, the checklist
 * [Migrating from plaintext](documentation/topics/migrating-from-plaintext.md) — expand / backfill / cut over / contract
-* [Searchable fields](documentation/topics/searchable-fields.md) — not in v1; the design and its disclosure tradeoff
+* [Searchable fields](documentation/topics/searchable-fields.md) — opt-in equality lookups and their disclosure tradeoff
 * [Threat model](documentation/topics/threat-model.md) — including the non-goals
 * [Operations](documentation/topics/operations.md) — providers, backups, mix tasks, every error
 
@@ -193,8 +193,9 @@ not hide metadata or ciphertext length, and performs no authorization of its own
 `Ash.Policy.Authorizer` and field policies do that.
 
 It also cannot filter or sort on an encrypted field: randomized AEAD ciphertext supports
-neither, and the decrypt calculation is `filterable?: false, sortable?: false`. Searchable
-fields (`searchable?`, `unique?`) are specified but **rejected at compile time** in v1.
+neither, and the decrypt calculation is `filterable?: false, sortable?: false`. For equality
+searches, set `searchable? true` to generate a lookup column and a read action. Add
+`unique? true` to enforce uniqueness on the lookup column.
 
 ## Development
 
