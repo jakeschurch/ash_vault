@@ -7,58 +7,28 @@ defmodule Example.Backup do
   kind of backup worth demonstrating against, because a transaction rollback would
   restore the *keys* too, and the keys are the whole question.
 
-  `pg_dump` is not on this host's PATH — it lives inside the PostgreSQL container — so
-  the dump runs through `docker exec` and its stdout is written to a host file. `psql`
-  *is* on the host PATH, so the restore runs directly.
-
-  This module only ever names `ash_vault_example`.
+  Both tools use the host, port and credentials configured for Example.Repo.
   """
 
-  @container System.get_env("PGCONTAINER", "foundrybox-postgres-1")
-
-  @doc "Whether `docker exec ... pg_dump` works at all."
+  @doc "Whether both PostgreSQL client tools are available on PATH."
   @spec available?() :: boolean()
-  def available? do
-    case System.cmd("docker", ["exec", @container, "pg_dump", "--version"],
-           stderr_to_stdout: true
-         ) do
-      {_out, 0} -> true
-      _ -> false
-    end
-  rescue
-    ErlangError -> false
-  end
+  def available?, do: Enum.all?(["pg_dump", "psql"], &System.find_executable/1)
 
   @doc "`pg_dump` the example database to `path`, returning the dump's bytes."
   @spec dump!(Path.t()) :: binary()
   def dump!(path) do
+    File.mkdir_p!(Path.dirname(path))
+
     {out, status} =
       System.cmd(
-        "docker",
-        [
-          "exec",
-          "-e",
-          "PGPASSWORD=" <> password(),
-          @container,
-          "pg_dump",
-          "-h",
-          "localhost",
-          "-U",
-          username(),
-          "-d",
-          database(),
-          "--no-owner",
-          "--no-privileges"
-        ],
-        stderr_to_stdout: false
+        "pg_dump",
+        connection(database()) ++ ["--no-owner", "--no-privileges", "-f", path],
+        env: [{"PGPASSWORD", password()}],
+        stderr_to_stdout: true
       )
 
     if status != 0, do: raise("pg_dump exited #{status}: #{out}")
-
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, out)
-
-    out
+    File.read!(path)
   end
 
   @doc """
@@ -73,14 +43,16 @@ defmodule Example.Backup do
 
     :ok = Supervisor.terminate_child(Example.Supervisor, Example.Repo)
 
-    psql!("postgres", ["-c", ~s|DROP DATABASE IF EXISTS "#{database()}" WITH (FORCE)|])
-    psql!("postgres", ["-c", ~s|CREATE DATABASE "#{database()}"|])
-    psql!(database(), ["-f", path])
-
-    {:ok, _pid} = Supervisor.restart_child(Example.Supervisor, Example.Repo)
-
-    :ok
+    try do
+      psql!("postgres", ["-c", ~s|DROP DATABASE IF EXISTS "#{database()}" WITH (FORCE)|])
+      psql!("postgres", ["-c", ~s|CREATE DATABASE "#{database()}"|])
+      psql!(database(), ["-f", path])
+    after
+      {:ok, _pid} = Supervisor.restart_child(Example.Supervisor, Example.Repo)
+    end
   end
+
+  defp connection(db), do: ["-h", host(), "-p", port(), "-U", username(), "-d", db]
 
   defp psql!(db, args) do
     {out, status} =
@@ -92,16 +64,8 @@ defmodule Example.Backup do
           "-X",
           "-q",
           "-v",
-          "ON_ERROR_STOP=1",
-          "-h",
-          host(),
-          "-p",
-          port(),
-          "-U",
-          username(),
-          "-d",
-          db
-        ] ++ args,
+          "ON_ERROR_STOP=1"
+        ] ++ connection(db) ++ args,
         env: [{"PGPASSWORD", password()}],
         stderr_to_stdout: true
       )

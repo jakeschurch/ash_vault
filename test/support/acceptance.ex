@@ -191,11 +191,20 @@ defmodule AshVault.Test.Backup do
     drop = "DROP DATABASE IF EXISTS \"" <> database() <> "\" WITH (FORCE)"
     create = "CREATE DATABASE \"" <> database() <> "\""
 
-    psql!("postgres", ["-c", drop])
-    psql!("postgres", ["-c", create])
-    psql!(database(), ["-f", path])
-
-    start_repo!()
+    try do
+      psql!("postgres", ["-c", drop])
+      psql!("postgres", ["-c", create])
+      psql!(database(), ["-1", "-f", path])
+    rescue
+      error ->
+        # A failed atomic restore leaves an empty database. Recreate the shared
+        # fixture before propagating the original failure to this test.
+        AshVault.Test.Db.setup!()
+        Process.unlink(Process.whereis(AshVault.Test.Repo))
+        reraise error, __STACKTRACE__
+    else
+      :ok -> start_repo!()
+    end
   end
 
   defp psql!(database, args) do
