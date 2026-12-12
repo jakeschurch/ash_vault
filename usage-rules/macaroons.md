@@ -123,6 +123,8 @@ instead of rotating by hand or writing a scheduler. See
 - The macaroon needs a finite `max_ttl`. A credential's `lifetime` is held to it.
 - Keep the `last_used_at` attribute current on verification. Rotation revokes a
   superseded credential only after it has gone unused for the quiet period.
+- A failed current credential read reports `Read` and `healthy: 0`. Reconcile again after
+  recovery. On a second early rotation, a predecessor still in use expires naturally.
 - Schedule the generated rotate action (AshOban `scheduled_actions`, one node at a time).
 - With `AshVault.Macaroon.Rotation.OpenBaoKV` and External Secrets, keep
   `refreshInterval` well under the quiet period. Restart start-only consumers with

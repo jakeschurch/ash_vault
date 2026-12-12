@@ -513,17 +513,15 @@ defmodule AshVault.KeyProviders.Cached do
           opts.evict_timeout
         )
 
-      classify_evictions(results, nodes)
+      Enum.flat_map(Enum.zip(results, nodes), &classify_eviction/1)
     end
   end
 
   @doc """
   Turn `:erpc.multicall/5` results into a list of `{node, reason}` failures.
 
-  Public because it is the branch that decides whether a `destroy!` is allowed to report
-  success, and a single-node test suite never reaches it through `evict_scope/1` —
-  `Node.list(:connected)` is empty, so the whole fan-out is skipped. Calling it directly
-  with synthetic `:erpc` shapes is the only way to cover it without standing up a cluster.
+  This public batch API shares the per-node classifier with `evict_scope/1`.
+  It also lets a single-node test exercise remote failures with synthetic results.
 
   **Anything that is not a positive `{:ok, :ok}` is a failure.** Not "probably fine", not
   "the node is probably down anyway": a node that did not say it evicted the key is a node
@@ -531,17 +529,15 @@ defmodule AshVault.KeyProviders.Cached do
   """
   @spec classify_evictions([term()], [node()]) :: [{node(), term()}]
   def classify_evictions(results, nodes) do
-    results
-    |> Enum.zip(nodes)
-    |> Enum.flat_map(fn
-      {{:ok, :ok}, _node} -> []
-      {{:ok, {:error, reason}}, node} -> [{node, reason}]
-      {{:ok, other}, node} -> [{node, {:unexpected, other}}]
-      {{kind, reason}, node} -> [{node, {kind, reason}}]
-      {{kind, reason, _stack}, node} -> [{node, {kind, reason}}]
-      {other, node} -> [{node, {:unexpected, other}}]
-    end)
+    Enum.flat_map(Enum.zip(results, nodes), &classify_eviction/1)
   end
+
+  defp classify_eviction({{:ok, :ok}, _node}), do: []
+  defp classify_eviction({{:ok, {:error, reason}}, node}), do: [{node, reason}]
+  defp classify_eviction({{:ok, other}, node}), do: [{node, {:unexpected, other}}]
+  defp classify_eviction({{kind, reason}, node}), do: [{node, {kind, reason}}]
+  defp classify_eviction({{kind, reason, _stack}, node}), do: [{node, {kind, reason}}]
+  defp classify_eviction({other, node}), do: [{node, {:unexpected, other}}]
 
   @doc """
   The key size the wrapped provider mints.

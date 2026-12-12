@@ -104,7 +104,8 @@ defmodule AshVault.KeyProviders.OpenBao.Transport do
     with :ok <- retirement_protocol(provider, false),
          :ok <- verify_legacy_mount(provider),
          {:ok, names} <- legacy_tombstone_names(provider),
-         :ok <- import_retirements(provider, names) do
+         :ok <-
+           Enum.reduce_while(names, :ok, fn name, :ok -> import_retirement(provider, name) end) do
       case post(provider, transit_path(provider, "/ashvault/initialize")) do
         {:ok,
          %{
@@ -273,22 +274,20 @@ defmodule AshVault.KeyProviders.OpenBao.Transport do
   defp maybe_namespace_tombstone(provider, name, true), do: write_tombstone(provider, name)
   defp maybe_namespace_tombstone(_provider, _name, false), do: :ok
 
-  defp import_retirements(provider, names) do
-    Enum.reduce_while(names, :ok, fn name, :ok ->
-      case check_legacy_tombstone(provider, name) do
-        {:error, :destroyed} ->
-          case retire_scope(provider, name, :historical) do
-            :ok -> {:cont, :ok}
-            error -> {:halt, error}
-          end
+  defp import_retirement(provider, name) do
+    case check_legacy_tombstone(provider, name) do
+      {:error, :destroyed} ->
+        case retire_scope(provider, name, :historical) do
+          :ok -> {:cont, :ok}
+          error -> {:halt, error}
+        end
 
-        {:error, error} ->
-          {:halt, {:error, error}}
+      {:error, error} ->
+        {:halt, {:error, error}}
 
-        :absent ->
-          {:halt, {:error, unavailable(provider, :tombstone_disappeared_during_migration)}}
-      end
-    end)
+      :absent ->
+        {:halt, {:error, unavailable(provider, :tombstone_disappeared_during_migration)}}
+    end
   end
 
   # ── scope encoding ─────────────────────────────────────────────────────────────
@@ -709,17 +708,26 @@ defmodule AshVault.KeyProviders.OpenBao.Transport do
   def request(provider, method, path, body \\ nil) do
     with {:ok, token} <- token(provider),
          {:ok, base} <- base_options(provider) do
+      # A lost reply can follow a successful rotation. Replaying it rotates twice.
+      rotate? = method == :post and operation(provider, method, path) == :rotate_key
+
       options =
         Keyword.merge(base,
           method: method,
           url: path,
           headers: [{"x-vault-token", token}],
-          retry: :transient,
+          retry: if(rotate?, do: false, else: :transient),
           max_retries: max_retries(provider)
         )
         |> then(fn options -> if body, do: Keyword.put(options, :json, body), else: options end)
 
-      perform(provider, options)
+      case perform(provider, options) do
+        {:error, %ProviderUnavailable{reason: {:transport, _} = reason}} when rotate? ->
+          {:error, unavailable(provider, {:rotation_unconfirmed, reason})}
+
+        result ->
+          result
+      end
     end
   end
 

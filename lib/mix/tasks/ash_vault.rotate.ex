@@ -66,7 +66,7 @@ defmodule Mix.Tasks.AshVault.Rotate do
     %{vault: vault, scope: scope, provider: provider} = Shared.resolve!(resource, tenant)
 
     old_version =
-      case Shared.key_state(provider, scope) do
+      case Shared.current_state(provider, scope) do
         {:active, %{version: version}} ->
           version
 

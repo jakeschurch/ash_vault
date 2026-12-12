@@ -180,7 +180,7 @@ defmodule AshVault.Macaroon.Rotation.Failure do
   @moduledoc """
   Why the last reconcile of a credential did not complete.
 
-  `:reason` is one of `:invalid_spec`, `:mint`, `:staging`, `:staging_lost`,
+  `:reason` is one of `:invalid_spec`, `:read`, `:mint`, `:staging`, `:staging_lost`,
   `:distribution`, `:retire` or `:status` (the source's `save/3` failed). It is stored
   camelized (`"StagingLost"`). `:message` never holds a token or an inspected struct.
   """
@@ -189,7 +189,14 @@ defmodule AshVault.Macaroon.Rotation.Failure do
   defstruct [:reason, :message, :time]
 
   @type reason ::
-          :invalid_spec | :mint | :staging | :staging_lost | :distribution | :retire | :status
+          :invalid_spec
+          | :read
+          | :mint
+          | :staging
+          | :staging_lost
+          | :distribution
+          | :retire
+          | :status
 
   @type t :: %__MODULE__{reason: reason() | String.t(), message: String.t(), time: DateTime.t()}
 

@@ -174,6 +174,26 @@ defmodule AshVault.KeyProviders.OpenBaoTransitStubbedTest do
     end
   end
 
+  test "a lost rotation response is never replayed" do
+    config = Application.fetch_env!(:ash_vault, Transit)
+    Application.put_env(:ash_vault, Transit, Keyword.put(config, :max_retries, 2))
+    test = self()
+
+    Req.Test.stub(@stub, fn conn ->
+      send(test, :rotation)
+      Req.Test.transport_error(conn, :closed)
+    end)
+
+    assert {:error, %ProviderUnavailable{reason: {:rotation_unconfirmed, _}}} =
+             AshVault.KeyProviders.OpenBao.Transport.post(
+               Transit,
+               "/v1/transit/keys/#{@name}/rotate"
+             )
+
+    assert_received :rotation
+    refute_received :rotation
+  end
+
   describe "operation/3" do
     test "names transit, tombstone, mount and login requests without the key name" do
       for {method, path, operation} <- [

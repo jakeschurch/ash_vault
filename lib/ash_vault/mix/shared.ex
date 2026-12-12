@@ -161,6 +161,26 @@ defmodule AshVault.Mix.Shared do
   @spec key_state(module(), term()) ::
           :destroyed | :not_minted | {:active, map()} | {:error, term()}
   def key_state(provider, scope) do
+    with {:active, %{version: current} = info} <- current_state(provider, scope) do
+      2..current//1
+      |> Enum.reduce_while([1], fn version, versions ->
+        case provider.get_key(scope, version) do
+          {:ok, _} -> {:cont, [version | versions]}
+          {:error, :not_found} -> {:cont, versions}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
+      |> case do
+        {:error, _} = error -> error
+        versions -> {:active, Map.put(info, :versions, Enum.reverse(versions))}
+      end
+    end
+  end
+
+  @doc "Read the current version without minting a key or enumerating its history."
+  @spec current_state(module(), term()) ::
+          :destroyed | :not_minted | {:active, map()} | {:error, term()}
+  def current_state(provider, scope) do
     case provider.get_key(scope, 1) do
       {:error, :destroyed} ->
         :destroyed
@@ -168,29 +188,14 @@ defmodule AshVault.Mix.Shared do
       {:error, :not_found} ->
         :not_minted
 
-      {:error, reason} ->
-        {:error, reason}
+      {:error, _} = error ->
+        error
 
-      {:ok, _key} ->
-        case provider.current_key(scope) do
-          {:ok, %{version: version, created_at: created_at}} ->
-            {:active,
-             %{
-               version: version,
-               created_at: created_at,
-               versions: versions(provider, scope, version)
-             }}
-
-          {:error, reason} ->
-            {:error, reason}
+      {:ok, _} ->
+        with {:ok, info} <- provider.current_key(scope) do
+          {:active, Map.take(info, [:version, :created_at])}
         end
     end
-  end
-
-  defp versions(provider, scope, current) do
-    Enum.filter(1..current//1, fn version ->
-      match?({:ok, _}, provider.get_key(scope, version))
-    end)
   end
 
   @doc """
