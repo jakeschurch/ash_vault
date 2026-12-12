@@ -1,6 +1,6 @@
 defmodule AshVaultRustler.OpaqueKeyTest do
   @moduledoc """
-  Level 2: key material that never becomes an Elixir term.
+  The native cipher receives a handle after the provider imports a key.
 
   The `AshVault.Key` union is purely additive — a binary is still a valid key and always
   will be — so these tests also pin the *backward* direction: the built-in cipher and the
@@ -25,6 +25,20 @@ defmodule AshVaultRustler.OpaqueKeyTest do
       cipher: AshVaultRustler.Cipher
   end
 
+  defmodule CachedKeys do
+    use AshVault.KeyProviders.Cached,
+      provider: AshVaultRustler.Test.ObservableProvider,
+      backend: AshVaultRustler.KeyCache
+  end
+
+  defmodule OpaqueCachedKeys do
+    use AshVaultRustler.KeyProviders.Opaque, provider: CachedKeys
+  end
+
+  defmodule Cycle do
+    use AshVaultRustler.KeyProviders.Opaque, provider: __MODULE__
+  end
+
   defmodule MismatchedVault do
     @moduledoc false
     # Deliberately wrong: opaque keys into a cipher that can only use bytes.
@@ -32,7 +46,7 @@ defmodule AshVaultRustler.OpaqueKeyTest do
   end
 
   setup do
-    start_supervised!(ObservableProvider)
+    Enum.each(OpaqueVault.child_specs(), &start_supervised!/1)
     %{scope: "acme_#{System.unique_integer([:positive])}"}
   end
 
@@ -62,6 +76,28 @@ defmodule AshVaultRustler.OpaqueKeyTest do
   end
 
   describe "the opaque provider" do
+    test "the vault delegates setup and supervision to the underlying provider" do
+      assert OpaqueVault.child_specs() == [ObservableProvider]
+      assert :ok = OpaqueVault.setup()
+      assert_received {:setup, ObservableProvider}
+    end
+
+    test "opaque over cached reuses provider calls and creates a handle per read", %{scope: scope} do
+      assert [ObservableProvider, CachedKeys] = AshVault.KeyProvider.children(OpaqueCachedKeys)
+      start_supervised!(CachedKeys)
+      assert {:ok, %{key: %AshVault.Key{} = first}} = OpaqueCachedKeys.current_key(scope)
+      assert {:ok, %{key: %AshVault.Key{} = second}} = OpaqueCachedKeys.current_key(scope)
+      assert {:ok, %AshVault.Key{}} = OpaqueCachedKeys.get_key(scope, 1)
+      refute first.ref == second.ref
+      assert %{current_key: 1, get_key: 0} = ObservableProvider.calls()
+    end
+
+    test "cyclic wrappers raise during discovery" do
+      assert_raise ArgumentError, ~r/cyclic key provider/, fn ->
+        AshVault.KeyProvider.children(Cycle)
+      end
+    end
+
     test "current_key returns a handle, not bytes", %{scope: scope} do
       assert {:ok, %{key: %AshVault.Key{} = key, version: 1}} = OpaqueKeys.current_key(scope)
       assert AshVault.Key.opaque?(key)
@@ -98,7 +134,7 @@ defmodule AshVaultRustler.OpaqueKeyTest do
   end
 
   describe "end to end through a vault" do
-    test "encrypt and decrypt never put the key on this process's heap", %{scope: scope} do
+    test "encrypt and decrypt leave no key in the process dictionary or mailbox", %{scope: scope} do
       context = ctx(scope)
 
       blob = OpaqueVault.encrypt!("123-45-6789", context)

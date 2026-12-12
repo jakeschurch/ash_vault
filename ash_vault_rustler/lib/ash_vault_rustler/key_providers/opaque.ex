@@ -2,8 +2,7 @@ defmodule AshVaultRustler.KeyProviders.Opaque do
   @moduledoc """
   Wraps a key provider so that it hands out `%AshVault.Key{}` handles instead of binaries.
 
-  This is the level-2 path: with `AshVaultRustler.Cipher` as the vault's cipher, the key
-  never becomes an Elixir term during an encrypt or a decrypt.
+  `AshVaultRustler.Cipher` operates directly on these native handles.
 
       defmodule MyApp.OpaqueKeys do
         use AshVaultRustler.KeyProviders.Opaque, provider: AshVault.KeyProviders.OpenBao
@@ -15,15 +14,14 @@ defmodule AshVaultRustler.KeyProviders.Opaque do
 
   ## The honest boundary
 
-  The wrapped provider returns a binary — it has to, that is its contract — so the key
-  bytes *do* pass through the BEAM once, on the way into the handle. What this removes is
-  the per-operation copy: every subsequent encrypt and decrypt against that handle touches
-  native memory only. Combined with `AshVault.KeyProviders.Cached`, which collapses many
-  operations onto one provider fetch, the number of times key bytes exist as an Elixir
-  term goes from "once per encrypted field read" to "once per cache miss".
+  Each call to `current_key/1` or `get_key/2` on the generated provider imports a
+  binary from the BEAM into a fresh handle, even on a cache hit. The cipher can reuse
+  that handle without copying the key back to the BEAM.
 
-  Removing even that last copy would need a provider that speaks to the key store from
-  Rust. That is not this package.
+  To reduce provider round trips, wrap a byte-returning `AshVault.KeyProviders.Cached`
+  provider with Opaque. The vault's `cache:` option puts Cached outside Opaque, where
+  it cannot cache the handles. The vault's `setup/0` and `child_specs/0` follow both
+  wrappers to the underlying provider.
 
   ## Misconfiguration is loud
 

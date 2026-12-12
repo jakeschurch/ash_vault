@@ -22,10 +22,9 @@ defmodule AshVaultRustler.Cipher do
 
   ## Why you would
 
-  The pure-Elixir cipher is fine. The reason to use this one is the *opaque key* path: it
-  accepts an `%AshVault.Key{}` handle, so the key never becomes an Elixir term at all. See
-  `AshVaultRustler.KeyProviders.Opaque`. With a plain binary key there is no security
-  difference worth claiming — the same bytes are on the same heap either way.
+  This cipher accepts an `%AshVault.Key{}` handle and uses it without copying the
+  underlying bytes back to the BEAM. See `AshVaultRustler.KeyProviders.Opaque` for
+  how the handle is created.
 
   ## Rejections match, exactly
 

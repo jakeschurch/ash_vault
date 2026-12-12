@@ -7,7 +7,7 @@ aad = "ashvault:v1|acme|MyApp.User|ssn"
 
 bench = fn label, fun, iterations ->
   fun.()
-  {micros, _} = :timer.tc(fn -> for _ <- 1..iterations, do: fun.() end)
+  {micros, _} = :timer.tc(fn -> Enum.each(1..iterations, fn _ -> fun.() end) end)
   per_op = micros / iterations
   IO.puts(:io_lib.format("~-34s ~10.3f us/op", [label, per_op]) |> to_string())
   per_op
@@ -46,46 +46,38 @@ end
 
 IO.puts("\n== Cache fetch (DashMap) vs ETS ==")
 
-{:ok, _} =
-  AshVaultRustler.KeyCache.start_link(name: :bench_cache, max_entries: 1024, max_bytes: 1_048_576)
+entry = {:key_info, %{version: 1, key: key, created_at: DateTime.utc_now()}}
 
-:ok =
-  AshVaultRustler.KeyCache.put(
-    :bench_cache,
-    "acme",
-    :current,
-    {:key_info, %{version: 1, key: key, created_at: DateTime.utc_now()}},
-    60_000,
-    0
+for {label, backend, name} <- [
+      {"rust", AshVaultRustler.KeyCache, :bench_cache},
+      {"ets", AshVault.KeyCaches.ETS, :bench_ets}
+    ] do
+  {:ok, _} = backend.start_link(name: name, max_entries: 1_024, max_bytes: 1_048_576)
+
+  seed = fn scope ->
+    {:miss, generation} = backend.fetch(name, scope, :current)
+    :ok = backend.put(name, scope, :current, entry, 60_000, generation)
+  end
+
+  seed.("acme")
+
+  bench.(
+    "#{label} fetch",
+    fn -> {:ok, _, _} = backend.fetch(name, "acme", :current) end,
+    200_000
   )
 
-bench.(
-  "rust cache_fetch",
-  fn -> AshVaultRustler.KeyCache.fetch(:bench_cache, "acme", :current) end,
-  200_000
-)
+  # Warm up separately. Every timed eviction should drop a live entry.
+  :ok = backend.evict_scope(name, "acme")
+  scopes = Enum.map(1..1_024, &Integer.to_string/1)
+  Enum.each(scopes, seed)
+  %{entries: 1_024} = backend.stats(name)
 
-{:ok, _} =
-  AshVault.KeyCaches.ETS.start_link(name: :bench_ets, max_entries: 1024, max_bytes: 1_048_576)
+  {micros, :ok} =
+    :timer.tc(fn ->
+      Enum.each(scopes, fn scope -> :ok = backend.evict_scope(name, scope) end)
+    end)
 
-:ok =
-  AshVault.KeyCaches.ETS.put(
-    :bench_ets,
-    "acme",
-    :current,
-    {:key_info, %{version: 1, key: key, created_at: DateTime.utc_now()}},
-    60_000,
-    0
-  )
-
-bench.(
-  "ets  fetch",
-  fn -> AshVault.KeyCaches.ETS.fetch(:bench_ets, "acme", :current) end,
-  200_000
-)
-
-bench.(
-  "rust evict_scope",
-  fn -> AshVaultRustler.KeyCache.evict_scope(:bench_cache, "acme") end,
-  50_000
-)
+  %{entries: 0} = backend.stats(name)
+  IO.puts(:io_lib.format("~-34s ~10.3f us/op", ["#{label} evict_scope", micros / length(scopes)]))
+end

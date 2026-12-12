@@ -53,7 +53,7 @@ have happened.
 
 `AshVaultRustler.KeyProviders.Opaque` wraps any provider so it returns
 `%AshVault.Key{}` handles instead of binaries, and `AshVaultRustler.Cipher` runs the AEAD
-against a handle. The key never becomes an Elixir term during an encrypt or a decrypt.
+against a handle. The provider imports a binary each time it creates a handle.
 
 ### A cipher you can drop in without stranding a row
 
@@ -68,17 +68,10 @@ either decrypts with the other; the test suite asserts both directions across si
 
 Be precise about this, because the temptation to overclaim here is enormous.
 
-**The level-1 cache does not eliminate the per-operation copy.**
-`AshVault.KeyProviders.Cached.get_key/3` returns a *binary* to the BEAM. A copy of the
-key lands on an Elixir process heap for every single encrypt and decrypt, and that copy
-is the garbage collector's business, not ours. This package bounds the lifetime of the
-**authoritative** copy. Eliminating the per-operation one needs the opaque-handle path,
-which is a separate opt-in.
-
-**Even the opaque path has a boundary.** The wrapped provider returns a binary — that is
-its contract — so the key bytes pass through the BEAM once, on the way into the handle.
-What goes away is the *repeat*: with a cache in front, key bytes exist as an Elixir term
-once per cache miss rather than once per field read.
+**Each key fetch still passes through the BEAM.** Even on a cache hit,
+`AshVault.KeyProviders.Cached` returns a binary whose lifetime depends on garbage
+collection. Opaque imports that binary into a fresh native handle on each read.
+The cipher can then reuse that handle without exporting key bytes to the BEAM.
 
 **The TTL is the erasure SLA, but only for erasures that do not go through the vault.**
 `AshVault.KeyProviders.Cached.destroy/2` evicts synchronously on every connected node
@@ -166,10 +159,10 @@ use AshVault.Vault,
   ]
 ```
 
-Then supervise the generated provider — it owns the cache:
+Run `MyApp.Vault.setup()` during deployment. Supervise the provider and cache together:
 
 ```elixir
-children = [MyApp.Vault.CachedKeyProvider]
+children = MyApp.Vault.child_specs()
 ```
 
 If it is not started, every read goes to the provider. Slower, and correct.
@@ -189,6 +182,24 @@ A cipher that cannot take a handle raises `AshVault.Errors.OpaqueKeyUnsupported`
 both modules. There is deliberately no fallback that unwraps the handle — that would put
 the key back on the BEAM heap, silently, which is the one thing the handle prevents.
 
+To reduce OpenBao calls, put a byte cache **inside** Opaque. The vault's `cache:`
+option puts Cached outside Opaque, where it cannot store the handles.
+
+```elixir
+defmodule MyApp.CachedKeys do
+  use AshVault.KeyProviders.Cached,
+    provider: AshVault.KeyProviders.OpenBao,
+    backend: AshVaultRustler.KeyCache
+end
+
+defmodule MyApp.OpaqueKeys do
+  use AshVaultRustler.KeyProviders.Opaque, provider: MyApp.CachedKeys
+end
+```
+
+Use the same vault and cipher registry as above. The vault's `setup/0` and
+`child_specs/0` follow both wrappers to the underlying provider.
+
 ---
 
 ## Scheduler discipline, and the numbers behind it
@@ -207,7 +218,8 @@ Measured on this host (AES-NI, `mix run bench/scheduler_bench.exs`):
 | 1 MiB | 1529 µs | 1055 µs | 715 µs |
 | 4 MiB | 5958 µs | 5392 µs | — |
 
-Cache operations: `fetch` 4.07 µs (ETS backend: 3.64 µs), `evict_scope` 0.15 µs.
+The benchmark also measures cache hits and eviction of populated scopes for both
+native and ETS caches. It seeds the entries outside the timed operations.
 
 **Threshold: 64 KiB.** The BEAM's guidance is ~1 ms per NIF call; on this machine that is
 crossed around 700 KiB, so 64 KiB carries a ~20x margin. It is not set higher because AES

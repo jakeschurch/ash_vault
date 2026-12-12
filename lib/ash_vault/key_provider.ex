@@ -355,7 +355,8 @@ defmodule AshVault.KeyProvider do
   Pass a **vault** rather than a provider. A vault built with `cache: true` supervises
   two things — the generated `CachedKeyProvider`, which owns the cache, and the provider
   underneath it if that one owns a process too — and only the vault knows about both.
-  Passing a provider module works and returns that provider's own children.
+  Passing a provider module works too. Both Cached and AshVaultRustler's Opaque
+  wrappers include their underlying providers, innermost first.
 
   A provider with no `c:child_spec/1` contributes nothing, which is why
   `AshVault.KeyProviders.OpenBao` needs no `case` in your Application module.
@@ -377,7 +378,7 @@ defmodule AshVault.KeyProvider do
 
   Returns `:ok` when the provider has no `c:setup/0`, so a host does not need a `case`
   over provider modules to know whether there is anything to do. Stops at the first
-  error when a cache wrapper and the provider it wraps both define one.
+  error while walking the providers from the inside out, including Cached and Opaque.
   """
   @spec setup(module()) :: :ok | {:error, term()}
   def setup(vault_or_provider) when is_atom(vault_or_provider) do
@@ -392,8 +393,6 @@ defmodule AshVault.KeyProvider do
     end)
   end
 
-  # A vault resolves to its key provider; a cache wrapper is accompanied by the provider
-  # it wraps, innermost first so a supervised provider starts before the cache over it.
   defp chain(module) do
     provider =
       if exports?(module, :__ash_vault__, 1) do
@@ -402,9 +401,23 @@ defmodule AshVault.KeyProvider do
         module
       end
 
-    Code.ensure_loaded(provider)
+    chain(provider, [])
+  end
 
-    Enum.uniq([unwrap_cached(provider), provider])
+  defp chain(provider, wrappers) do
+    cond do
+      provider in wrappers ->
+        raise ArgumentError, "cyclic key provider configuration at #{inspect(provider)}"
+
+      exports?(provider, :__ash_vault_cached__, 0) ->
+        chain(provider.__ash_vault_cached__().provider, [provider | wrappers])
+
+      exports?(provider, :__ash_vault_opaque__, 0) ->
+        chain(provider.__ash_vault_opaque__().provider, [provider | wrappers])
+
+      true ->
+        [provider | wrappers]
+    end
   end
 
   defp exports?(module, fun, arity) do

@@ -10,9 +10,8 @@ defmodule AshVaultRustler do
     * `AshVaultRustler.Cipher` — AES-256-GCM in Rust, wire-compatible with
       `AshVault.Ciphers.AES.GCM` in both directions, and able to work against an opaque
       key handle.
-    * `AshVaultRustler.KeyProviders.Opaque` — wraps any provider so it hands out
-      `%AshVault.Key{}` handles, so the key never becomes an Elixir term during an encrypt
-      or a decrypt.
+    * `AshVaultRustler.KeyProviders.Opaque` — imports a provider's binary keys into
+      `%AshVault.Key{}` handles that the native cipher uses directly.
 
   See the README for what this does and does not buy, and for the distribution story.
 
