@@ -7,6 +7,9 @@ All notable changes to AshVault are recorded here. The format follows
 
 ## 0.3.3 - 2026-12-12
 
+If you use the native cache, upgrade **both** `ash_vault` and
+`ash_vault_rustler` to 0.3.3. Check both versions in `mix.lock`.
+
 ### Fixed
 
 - Cluster eviction now uses each peer's own cache backend. Upgrade all nodes

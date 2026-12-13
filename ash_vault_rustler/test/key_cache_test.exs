@@ -21,6 +21,20 @@ defmodule AshVaultRustler.KeyCacheTest do
     %{name: name, backend: backend, key: :crypto.strong_rand_bytes(32)}
   end
 
+  defp assert_wiped(resource, retries) do
+    case AshVaultRustler.Native.cache_stats(resource) do
+      {0, 0} ->
+        :ok
+
+      _ when retries > 0 ->
+        Process.sleep(10)
+        assert_wiped(resource, retries - 1)
+
+      _ ->
+        flunk("native cache still holds entries after owner exit")
+    end
+  end
+
   defp put_current(backend, name, scope, slot, entry, ttl) do
     token =
       case backend.fetch(name, scope, slot) do
@@ -157,7 +171,8 @@ defmodule AshVaultRustler.KeyCacheTest do
         Process.exit(pid, :kill)
         assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 1_000
         assert {:miss, 0} = backend.fetch(name, "a", 1)
-        if resource, do: assert({0, 0} == AshVaultRustler.Native.cache_stats(resource))
+        # The native monitor and our :DOWN notification can arrive in either order.
+        if resource, do: assert_wiped(resource, 100)
         start_supervised!({backend, name: name})
         assert :stale = backend.put(name, "a", 1, {:key, key}, 60_000, token)
       end
