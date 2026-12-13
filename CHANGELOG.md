@@ -5,6 +5,9 @@ All notable changes to AshVault are recorded here. The format follows
 
 ## Unreleased
 
+- AshVaultRustler now requires its exact AshVault version. Mix rejects
+  mismatched releases when resolving dependencies.
+
 ## 0.3.3 - 2026-12-12
 
 If you use the native cache, upgrade **both** `ash_vault` and
