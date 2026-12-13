@@ -32,8 +32,9 @@ defmodule Mix.Tasks.AshVault.DestroyKeys do
 
   ## Idempotence
 
-  Destroying an already-destroyed scope prints `status=already_destroyed` and exits 0. It
-  does not prompt, because there is nothing left to lose.
+  A tombstoned scope prints `status=already_destroyed` and exits 0 without
+  prompting or repeating deletion. If an earlier destroy failed, retry
+  `AshVault.destroy_keys!/2` for that scope in the running cluster to finish cleanup.
 
   ## Output
 
@@ -91,11 +92,12 @@ defmodule Mix.Tasks.AshVault.DestroyKeys do
           scope: scope,
           vault: vault,
           provider: provider,
-          status: "already_destroyed"
+          status: "already_destroyed",
+          cleanup: "unverified"
         )
 
         Shared.say(
-          "#{inspect(vault)} scope #{Shared.format(scope)} was already destroyed. Nothing to do."
+          "#{inspect(vault)} scope #{Shared.format(scope)} is tombstoned. Cleanup was not verified."
         )
 
       :not_minted ->
@@ -187,13 +189,11 @@ defmodule Mix.Tasks.AshVault.DestroyKeys do
          {:error, :destroyed} <- provider.get_key(scope, 1) do
       :ok
     else
-      other ->
+      _other ->
         Shared.abort!("""
         The provider did not confirm a tombstone for scope #{Shared.format(scope)}.
 
-        It answered #{inspect(other)} where `{:error, :destroyed}` was expected, so the
-        erasure cannot be reported as complete. Investigate #{inspect(provider)} before
-        assuming this scope is erased.
+        Erasure is unconfirmed. Investigate #{inspect(provider)} before assuming this scope is erased.
         """)
     end
   end

@@ -55,7 +55,7 @@ defmodule AshVault.VaultLocalTest do
 
     error = assert_raise KeyDestroyed, fn -> Vault.decrypt!(blob, ctx()) end
     assert error.scope == "acme"
-    assert Exception.message(error) =~ "cryptographically erased"
+    assert Exception.message(error) =~ "blocked by a tombstone"
 
     # And it stays destroyed across a restart — the tombstone is on disk too.
     :ok = restart(root)

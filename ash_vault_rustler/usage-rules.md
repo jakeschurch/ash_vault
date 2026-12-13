@@ -29,8 +29,10 @@ use AshVault.Vault,
 
 Supervise the generated provider using `MyApp.Vault.child_specs/0` and run
 `MyApp.Vault.setup/0`. Keep cluster eviction enabled. Treat a missing acknowledgement
-as a failed erasure. Out-of-band erasure can leave cached keys usable until the
-configured current or historical TTL expires. Never cache absence of a tombstone,
+as a failed erasure. Upgrade every peer before changing backends. For out-of-band
+erasure, allow for in-flight reads plus the TTL after insertion. A full flush
+fences pending writes. If the native cache owner dies, reads miss and its native
+cache is wiped. Never cache absence of a tombstone,
 missing keys or transport failures as evidence that a scope is live.
 
 The native cache zeroes its authoritative copy on eviction. Returning a binary still

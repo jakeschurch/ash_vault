@@ -15,7 +15,7 @@ def deps do
   [
     {:ash, "~> 3.37 and >= 3.37.2"},
     {:ash_postgres, "~> 2.15 and >= 2.15.2"},
-    {:ash_vault, "~> 0.3.2"}
+    {:ash_vault, "~> 0.3.3"}
   ]
 end
 ```
@@ -312,9 +312,9 @@ Ash.read(MyApp.Accounts.User, tenant: org_id)
 ```
 
 ```
-Encryption key for scope "<org_id>" (version 1) has been destroyed.
+Key access for scope "<org_id>" (version 1) is blocked by a tombstone.
 
-This data was cryptographically erased and cannot be recovered.
+Check the destroy result to confirm cleanup.
 ```
 
 The row hasn't changed. Its ciphertext is now unreadable, including copies

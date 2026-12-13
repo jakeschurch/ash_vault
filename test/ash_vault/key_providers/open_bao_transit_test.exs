@@ -197,7 +197,7 @@ defmodule AshVault.KeyProviders.OpenBaoTransitTest do
 
       assert {:error, %Spark.Error.DslError{} = error} =
                AshVault.Verifiers.VerifyVault.verify(
-                 AshVault.Test.SearchableUnderTransit.spark_dsl_config()
+                 apply(AshVault.Test.SearchableUnderTransit, :spark_dsl_config, [])
                )
 
       message = Exception.message(error)

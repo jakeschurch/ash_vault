@@ -306,7 +306,7 @@ differs.
 
 | Error | What it means | First response |
 |---|---|---|
-| `KeyDestroyed` | the key was crypto-erased; the data is gone by design | close the ticket |
+| `KeyDestroyed` | the provider blocks key access | check the destroy result |
 | `KeyNotFound` | no key and no tombstone for this scope/version | investigate the key store |
 | `ProviderUnavailable` | the key backend could not be reached | check unconfirmed rotations before retrying, then page if needed |
 | `ProviderForbidden` | the key backend answered `403`: policy, token or address | fix the configuration; retrying cannot help |
@@ -319,23 +319,18 @@ differs.
 | `UnsupportedCipher` | the envelope names an unregistered cipher | register it |
 | `SerializationFailed` | the value does not fit the attribute's type | fix the value or the type |
 
-### `AshVault.Errors.KeyDestroyed` — the data is gone, by design
+### `AshVault.Errors.KeyDestroyed`
 
 ```
-Encryption key for scope "acme" (version 1) has been destroyed.
+Key access for scope "acme" (version 1) is blocked by a tombstone.
 
-This data was cryptographically erased and cannot be recovered.
+Check the destroy result to confirm cleanup.
 ```
 
-**Meaning:** someone ran a crypto-erasure for this scope. The provider's tombstone is
-doing its job.
-
-**Do:** close the ticket. Confirm against your deletion runbook that this scope was meant
-to be erased. If it was not, you have an incident — but not a recoverable one; the data is
-unreadable and no restore of the *database* will change that.
-
-**Do not** interpret this as corruption or as an attack. Destruction is checked *before*
-any decryption is attempted, so this never means "the bytes are wrong".
+The provider refuses access to the scope. Check that the erasure was authorized.
+An unexpected tombstone is an incident. OpenBao writes its tombstone before
+deleting keys, so a failed destroy can leave a key behind. Retry the authorized
+destroy in the running cluster and require success before closing the request.
 
 ### `AshVault.Errors.KeyNotFound` — investigate
 

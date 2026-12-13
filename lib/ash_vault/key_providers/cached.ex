@@ -49,7 +49,7 @@ defmodule AshVault.KeyProviders.Cached do
 
   ## How long an erased key can stay cached
 
-  `destroy/1` waits for **every connected node** to acknowledge eviction and
+  With cluster eviction enabled, `destroy/1` waits for **every connected node** to acknowledge eviction and
   fails if any node doesn't respond. This applies to `AshVault.destroy_keys!/2`,
   the generic action and `mix ash_vault.destroy_keys` when they call this
   provider in the running cluster.
@@ -60,7 +60,13 @@ defmodule AshVault.KeyProviders.Cached do
 
   The default TTL is **30 seconds** for current and historical keys.
   Older key versions are immutable, but they can still be destroyed.
-  Use `max(ttl, historical_ttl)` when planning for the longest delay.
+  The TTL starts on insertion. Allow for any provider read still in flight
+  at erasure, plus `max(ttl, historical_ttl)` after the result is cached.
+
+  Upgrade every node before switching cache backends. Each peer evicts
+  through its own generated provider. Older peers lack the local eviction
+  callback, so a destroy initiated here reports failure until they upgrade.
+  Retry failed erasures after the rollout.
 
   ## Tombstones
 
@@ -122,8 +128,7 @@ defmodule AshVault.KeyProviders.Cached do
   @doc """
   The default TTL in milliseconds, `30_000`.
 
-  Short on purpose: for an out-of-band erasure this is the whole erasure SLA. See the
-  moduledoc.
+  This bounds the lifetime of an entry after insertion.
   """
   @spec default_ttl() :: pos_integer()
   def default_ttl, do: @default_ttl
@@ -358,10 +363,8 @@ defmodule AshVault.KeyProviders.Cached do
   @doc """
   Rotate the wrapped provider's key for a scope, then drop the scope from the cache.
 
-  Eviction failures here are logged, not raised: a stale cached key after a rotation
-  means writes keep using the previous version for up to one TTL, which is a
-  performance and hygiene problem. Erasure is the case where a stale entry is a
-  correctness failure, and `destroy/1` treats it as one.
+  Rotation logs eviction failures. A late provider read may still insert
+  the previous key for another TTL. Erasure requires acknowledgement.
   """
   @spec rotate(AshVault.KeyProvider.scope(), opts()) ::
           {:ok, AshVault.KeyProvider.version()} | {:error, term()}
@@ -374,11 +377,11 @@ defmodule AshVault.KeyProviders.Cached do
           :ok ->
             :ok
 
-          {:error, reason} ->
+          {:error, {:nodes_failed, failures}} ->
             Logger.warning(
               "AshVault: #{inspect(opts.cache_name)} could not evict scope " <>
-                "#{inspect(scope)} after rotation (#{inspect(reason)}); the previous key " <>
-                "version may be used for up to #{opts.ttl}ms."
+                "#{AshVault.Scope.fingerprint(scope)} on #{length(failures)} node(s) after rotation. " <>
+                "The previous key may remain cached for #{opts.ttl}ms after insertion."
             )
         end
 
@@ -400,8 +403,8 @@ defmodule AshVault.KeyProviders.Cached do
 
   1. Evict everywhere. Bumps the generation, so any read already in flight cannot write
      its result back.
-  2. `provider.destroy/1`. If it fails, return the failure and cache nothing — no
-     tombstone is recorded for an erasure that did not happen.
+  2. `provider.destroy/1`. If it fails, propagate the failure. The provider
+     may have already recorded a tombstone before cleanup failed.
   3. Evict everywhere **again**, and require every node to acknowledge. A read that
      started between steps 1 and 2 saw a live key; this is what removes it. Returning
      `:ok` while a peer still holds the key is the worst outcome available, so a node
@@ -436,8 +439,8 @@ defmodule AshVault.KeyProviders.Cached do
   Synchronously drop a scope from this cache on every connected node.
 
   Returns `{:error, {:nodes_failed, [{node, reason}]}}` if any node does not
-  acknowledge. Nodes that join *after* this returns have a cold cache and cannot hold a
-  stale entry, so they need no handling.
+  acknowledge. Disconnected nodes can rejoin with stale entries. Flush their
+  caches before returning them to service.
   """
   @spec evict_scope(AshVault.KeyProvider.scope(), opts()) :: :ok | {:error, term()}
   def evict_scope(scope, opts) do
@@ -472,13 +475,14 @@ defmodule AshVault.KeyProviders.Cached do
       results =
         :erpc.multicall(
           nodes,
-          opts.backend,
-          :evict_scope,
-          [opts.cache_name, scope],
+          opts.cache_name,
+          :__ash_vault_evict_local__,
+          [scope],
           opts.evict_timeout
         )
 
-      Enum.flat_map(Enum.zip(results, nodes), &classify_eviction/1)
+      {failures, _} = Enum.flat_map_reduce(nodes, results, &classify_next/2)
+      failures
     end
   end
 
@@ -494,8 +498,12 @@ defmodule AshVault.KeyProviders.Cached do
   """
   @spec classify_evictions([term()], [node()]) :: [{node(), term()}]
   def classify_evictions(results, nodes) do
-    Enum.flat_map(Enum.zip(results, nodes), &classify_eviction/1)
+    {failures, _} = Enum.flat_map_reduce(nodes, results, &classify_next/2)
+    failures
   end
+
+  defp classify_next(node, []), do: {[{node, :missing_reply}], []}
+  defp classify_next(node, [reply | rest]), do: {classify_eviction({reply, node}), rest}
 
   defp classify_eviction({{:ok, :ok}, _node}), do: []
   defp classify_eviction({{:ok, {:error, reason}}, node}), do: [{node, reason}]
@@ -688,6 +696,11 @@ defmodule AshVault.KeyProviders.Cached do
       @spec evict_scope(AshVault.KeyProvider.scope()) :: :ok | {:error, term()}
       def evict_scope(scope),
         do: AshVault.KeyProviders.Cached.evict_scope(scope, @ash_vault_cached_opts)
+
+      # A peer may be running a different backend during a rolling deployment.
+      @doc false
+      def __ash_vault_evict_local__(scope),
+        do: @ash_vault_cached_opts.backend.evict_scope(__MODULE__, scope)
 
       @doc "This provider's resolved cache configuration."
       @spec __ash_vault_cached__() :: map()

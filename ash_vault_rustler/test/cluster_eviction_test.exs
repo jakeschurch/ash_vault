@@ -26,6 +26,11 @@ defmodule AshVaultRustler.ClusterEvictionTest do
     assert Cached.classify_evictions(results, @nodes) == [{:b@host, :cache_unavailable}]
   end
 
+  test "a missing reply cannot count as an acknowledgement" do
+    assert Cached.classify_evictions([{:ok, :ok}], @nodes) ==
+             [{:b@host, :missing_reply}, {:c@host, :missing_reply}]
+  end
+
   test "an unreachable node is a failure, not an absence" do
     results = [{:ok, :ok}, {:error, {:erpc, :noconnection}}, {:ok, :ok}]
 

@@ -65,7 +65,7 @@ defmodule Mix.Tasks.AshVault.KeyInfoTest do
     output = key_info(["AshVault.Test.EtsUser", "--tenant", scope])
 
     assert output =~ "status=destroyed"
-    assert output =~ "permanently unrecoverable"
+    assert output =~ "Check the destroy result"
   end
 
   test "works for a globally scoped resource with no tenant" do

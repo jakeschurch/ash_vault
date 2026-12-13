@@ -18,6 +18,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use dashmap::DashMap;
+use zeroize::Zeroizing;
 
 use crate::secret::SecretBuf;
 
@@ -66,6 +67,7 @@ struct ScopeState {
 
 #[derive(Default, Clone, Copy)]
 struct Counters {
+    closed: bool,
     entries: usize,
     tombstones: usize,
     bytes: usize,
@@ -80,12 +82,13 @@ pub struct Cache {
     counters: Mutex<Counters>,
     epoch: Instant,
     lru_clock: AtomicU64,
+    flushes: AtomicU64,
 }
 
 /// What a read found.
 pub enum Fetched {
     Hit {
-        secret: Vec<u8>,
+        secret: Zeroizing<Vec<u8>>,
         meta: Vec<u8>,
         generation: u64,
     },
@@ -103,6 +106,7 @@ impl Cache {
             counters: Mutex::new(Counters::default()),
             epoch: Instant::now(),
             lru_clock: AtomicU64::new(0),
+            flushes: AtomicU64::new(0),
         }
     }
 
@@ -114,9 +118,22 @@ impl Cache {
         self.lru_clock.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// The scope's current generation, `0` if it has never been evicted.
+    // A first miss has no scope state yet, but must still be fenced by evict_all.
+    fn baseline(&self) -> u64 {
+        self.flushes.load(Ordering::Acquire)
+    }
+
     pub fn generation(&self, scope: &[u8]) -> u64 {
-        self.scopes.get(scope).map_or(0, |state| state.generation)
+        self.scopes
+            .get(scope)
+            .map_or_else(|| self.baseline(), |state| state.generation)
+    }
+
+    fn new_scope(&self) -> ScopeState {
+        ScopeState {
+            generation: self.baseline(),
+            ..ScopeState::default()
+        }
     }
 
     /// Read a slot. An expired or generation-stale entry reads as a miss.
@@ -125,7 +142,9 @@ impl Cache {
         let tick = self.next_tick();
 
         let Some(mut state) = self.scopes.get_mut(scope) else {
-            return Fetched::Miss { generation: 0 };
+            return Fetched::Miss {
+                generation: self.baseline(),
+            };
         };
 
         let generation = state.generation;
@@ -144,7 +163,7 @@ impl Cache {
             secret: entry
                 .secret
                 .as_ref()
-                .map(|buf| buf.as_slice().to_vec())
+                .map(|buf| Zeroizing::new(buf.as_slice().to_vec()))
                 .unwrap_or_default(),
             meta: entry.meta.clone(),
             generation,
@@ -194,8 +213,14 @@ impl Cache {
 
         let mut counters = self.counters.lock().expect("cache counters poisoned");
 
-        let mut state = self.scopes.entry(scope.to_vec()).or_default();
+        if counters.closed || generation < self.baseline() {
+            return false;
+        }
 
+        let mut state = self
+            .scopes
+            .entry(scope.to_vec())
+            .or_insert_with(|| self.new_scope());
         if state.generation != generation {
             return false;
         }
@@ -239,8 +264,14 @@ impl Cache {
     /// dropped entry is zeroed before this returns.
     pub fn evict_scope(&self, scope: &[u8]) {
         let mut counters = self.counters.lock().expect("cache counters poisoned");
+        if counters.closed {
+            return;
+        }
 
-        let mut state = self.scopes.entry(scope.to_vec()).or_default();
+        let mut state = self
+            .scopes
+            .entry(scope.to_vec())
+            .or_insert_with(|| self.new_scope());
 
         let (count, bytes) = state
             .slots
@@ -258,16 +289,28 @@ impl Cache {
         counters.bytes = counters.bytes.saturating_sub(bytes);
     }
 
-    /// Drop everything, bumping every known scope's generation.
+    /// Retain only the scopes with an additional per-scope eviction fence.
     pub fn evict_all(&self) {
         let mut counters = self.counters.lock().expect("cache counters poisoned");
-
-        for mut state in self.scopes.iter_mut() {
+        let baseline = self.flushes.fetch_add(1, Ordering::AcqRel) + 1;
+        self.scopes.retain(|_, state| {
             state.slots.clear();
             state.generation += 1;
-        }
+            state.generation > baseline
+        });
+        *counters = Counters {
+            closed: counters.closed,
+            ..Counters::default()
+        };
+    }
 
-        *counters = Counters::default();
+    pub fn close(&self) {
+        let mut counters = self.counters.lock().unwrap_or_else(|err| err.into_inner());
+        self.scopes.clear();
+        *counters = Counters {
+            closed: true,
+            ..Counters::default()
+        };
     }
 
     pub fn stats(&self) -> (u64, u64) {
@@ -306,8 +349,8 @@ impl Cache {
                     counters.entries = counters.entries.saturating_sub(1);
                     counters.bytes = counters.bytes.saturating_sub(bytes);
                 }
-                // A nonzero generation must still reject writes from before eviction.
-                state.slots.is_empty() && state.generation == 0
+                // Preserve any per-scope eviction fence.
+                state.slots.is_empty() && state.generation == self.baseline()
             });
         }
     }
@@ -332,7 +375,7 @@ mod tests {
                 meta,
                 generation,
             } => {
-                assert_eq!(secret, vec![1u8; 32]);
+                assert_eq!(secret.as_slice(), &[1u8; 32]);
                 assert_eq!(meta, b"meta");
                 assert_eq!(generation, 0);
             }
@@ -442,6 +485,21 @@ mod tests {
             b"",
             Some(60_000),
             generation
+        ));
+    }
+
+    #[test]
+    fn closed_cache_refuses_even_fresh_writes() {
+        let cache = cache();
+        cache.close();
+        cache.evict_all();
+        assert!(!cache.put(
+            b"a",
+            Slot::Current,
+            &[1u8; 32],
+            b"",
+            None,
+            cache.generation(b"a")
         ));
     }
 

@@ -61,9 +61,9 @@ defmodule Mix.Tasks.AshVault.Backfill do
 
   Like the ciphertext backfill it is resumable and idempotent with no state file: it
   selects only rows whose token `IS NULL` and whose ciphertext `IS NOT NULL`, so a
-  second run is a no-op. It writes, so it cannot be combined with `--verify`, which
-  writes nothing — and does not need to be: plain `--verify` checks the token column for
-  you, by recomputing it from the decrypted value.
+  second run is a no-op. Use `--verify` separately to check stored tokens.
+  Verification leaves rows unchanged. Recomputing a token can create a
+  missing lookup key in the provider.
 
   ## Options
 
@@ -78,7 +78,7 @@ defmodule Mix.Tasks.AshVault.Backfill do
                            ciphertext; reads and decrypts, writes only the token column
       --verify             decrypt a sample and compare to the plaintext column — and,
                            for a `searchable?` field, recompute and compare its
-                           `<field>_lookup` token; write nothing
+                           `<field>_lookup` token without updating rows
       --dry-run            report what would be done; write nothing
       --resume-from ID     start after this primary key (one tenant only; it cannot be
                            combined with `--all-tenants`)

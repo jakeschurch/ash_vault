@@ -1,6 +1,6 @@
 [package]
 name = "ashvault_nif"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -15,6 +15,6 @@ aes-gcm = "0.11.1"
 dashmap = "6.2.1"
 getrandom = "0.4.3"
 region = "4.0.0"
-rustler = "0.38.0"
+rustler = { version = "0.38.0", features = ["nif_version_2_16"] }
 subtle = "2.6.1"
 zeroize = "1.9.0"

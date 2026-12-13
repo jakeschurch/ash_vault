@@ -10,7 +10,7 @@ defmodule AshVault.Errors do
 
     * `AshVault.Errors.MissingScope` — the encryption scope could not be resolved
     * `AshVault.Errors.KeyNotFound` — the provider has no such key and no tombstone
-    * `AshVault.Errors.KeyDestroyed` — the key was deliberately destroyed (crypto-erasure)
+    * `AshVault.Errors.KeyDestroyed` — a tombstone blocks key access
     * `AshVault.Errors.ProviderUnavailable` — transport/backend failure, retryable
     * `AshVault.Errors.ProviderForbidden` — the key store answered and refused the
       request (`403`): a policy, credential or addressing fault, **not** an outage and not
@@ -40,7 +40,7 @@ defmodule AshVault.Errors do
     * `AshVault.Errors.MacaroonRevoked` — a macaroon was valid once and has been revoked:
       by its record, by retiring its `:mac` key version, or by destroying its scope
 
-  For MACs the taxonomy reads: `KeyDestroyed` — the scope was erased, so every tag it
+  For MACs the taxonomy reads: `KeyDestroyed` — the scope is tombstoned, so every tag it
   ever issued is revoked; `KeyNotFound` — the tag names a key version that does not exist;
   `ProviderUnavailable` — retry, nothing was decided; `InvalidMac` — the tag is wrong.
 
@@ -173,18 +173,17 @@ end
 
 defmodule AshVault.Errors.KeyDestroyed do
   @moduledoc """
-  Raised when the key needed to decrypt a value was deliberately destroyed.
-
-  This is crypto-erasure: the data is unrecoverable by design.
+  The provider reports this scope as destroyed. A tombstone blocks access
+  even when an earlier destroy failed partway through cleanup.
   """
 
   use Splode.Error, fields: [:scope, :key_version, :resource, :field], class: :invalid
 
   def message(%{scope: scope, key_version: v}) do
     """
-    Encryption key for scope #{inspect(scope)} (version #{inspect(v)}) has been destroyed.
+    Key access for scope #{inspect(scope)} (version #{inspect(v)}) is blocked by a tombstone.
 
-    This data was cryptographically erased and cannot be recovered.
+    Check the destroy result to confirm cleanup.
     """
   end
 end
@@ -449,8 +448,7 @@ defmodule AshVault.Errors.InvalidMac do
 
   It is deliberately distinct from the three answers that are *not* "the tag is wrong":
 
-    * `AshVault.Errors.KeyDestroyed` — the scope was crypto-erased; every tag it issued is
-      revoked, permanently
+    * `AshVault.Errors.KeyDestroyed` — a tombstone permanently revokes the scope’s tags
     * `AshVault.Errors.KeyNotFound` — the claimed key version does not exist
     * `AshVault.Errors.ProviderUnavailable` — the provider could not answer; retry
 
@@ -558,7 +556,7 @@ defmodule AshVault.Errors.MacaroonRevoked do
     * `:record` — the record's `revoked_when` expression is not `false`
     * `:key_retired` — the token's `:mac` key version has fallen outside the macaroon's
       `accepted_key_versions` window after the scope's `:mac` keyring was rotated
-    * `:scope_destroyed` — the scope was crypto-erased between the signature check and the
+    * `:scope_destroyed` — the scope was tombstoned between the signature check and the
       key-window check. A token presented *after* erasure cannot have its signature
       checked at all, and is reported as `AshVault.Errors.InvalidMacaroon`
       (`:bad_signature`) like any other unverifiable token — telling it apart would tell
@@ -579,6 +577,6 @@ defmodule AshVault.Errors.MacaroonRevoked do
 
   defp describe(:record), do: "its record is revoked"
   defp describe(:key_retired), do: "its key version was retired by rotation"
-  defp describe(:scope_destroyed), do: "its scope was crypto-erased"
+  defp describe(:scope_destroyed), do: "its scope was tombstoned"
   defp describe(other), do: inspect(other)
 end

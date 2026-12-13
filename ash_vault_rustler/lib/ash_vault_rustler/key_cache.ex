@@ -154,13 +154,12 @@ defmodule AshVaultRustler.KeyCache do
   @doc """
   Synchronously drop and **zero** every entry for a scope, bumping its generation.
 
-  When this returns, the bytes are gone from this node's memory — not dereferenced, not
-  queued for collection: overwritten.
+  On success, the native cache has overwritten its copy of each key.
   """
   @impl AshVault.KeyCache
   @spec evict_scope(AshVault.KeyCache.name(), AshVault.KeyCache.scope()) :: :ok | {:error, term()}
   def evict_scope(name, scope) when is_binary(scope) do
-    case cache(name) do
+    case published_cache(name) do
       nil -> :ok
       cache -> Native.cache_evict_scope(cache, scope)
     end
@@ -174,7 +173,7 @@ defmodule AshVaultRustler.KeyCache do
   @impl AshVault.KeyCache
   @spec evict_all(AshVault.KeyCache.name()) :: :ok | {:error, term()}
   def evict_all(name) do
-    case cache(name) do
+    case published_cache(name) do
       nil -> :ok
       cache -> Native.cache_evict_all(cache)
     end
@@ -200,7 +199,7 @@ defmodule AshVaultRustler.KeyCache do
   end
 
   @doc """
-  The current eviction counter for diagnostics, `0` if never evicted.
+  The eviction count for this scope, including full cache flushes.
 
   This counter is not a write token. Pass the opaque token from `fetch/3` to `put/6`.
   """
@@ -248,13 +247,29 @@ defmodule AshVaultRustler.KeyCache do
     end
   end
 
+  # An exiting owner may already look dead while its native monitor is still wiping keys.
+  defp published_cache(name) do
+    case :persistent_term.get({__MODULE__, name}, nil) do
+      {_epoch, cache} -> cache
+      cache -> cache
+    end
+  end
+
   defp instance(name) do
     case :persistent_term.get({__MODULE__, name}, nil) do
-      nil -> nil
-      {epoch, cache} -> {epoch, cache}
+      nil ->
+        nil
+
+      {{owner, epoch}, cache} when is_pid(owner) ->
+        if Process.alive?(owner), do: {epoch, cache}
+
+      {epoch, cache} ->
+        {epoch, cache}
+
       # A cache started before this code was loaded must still be evicted on destroy.
       # Its unfenced writes are refused until it is restarted with a fresh epoch.
-      cache -> {:legacy, cache}
+      cache ->
+        {:legacy, cache}
     end
   end
 
@@ -299,14 +314,16 @@ defmodule AshVaultRustler.KeyCache do
         Keyword.get(opts, :max_bytes, @default_max_bytes)
       )
 
-    :persistent_term.put({__MODULE__, name}, {make_ref(), cache})
+    # Finish any interrupted shutdown before replacing the published resource.
+    :ok = evict_all(name)
+    :persistent_term.put({__MODULE__, name}, {{self(), make_ref()}, cache})
 
     {:ok, %{name: name, cache: cache}}
   end
 
   @impl GenServer
   def terminate(_reason, state) do
-    # Wipe the cache on shutdown. The destructor covers abrupt exits.
+    # The native process monitor covers abrupt exits.
     Native.cache_evict_all(state.cache)
     :persistent_term.erase({__MODULE__, state.name})
     :ok

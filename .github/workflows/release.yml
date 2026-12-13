@@ -1,12 +1,5 @@
-# Push a matching v<version> tag to publish both Hex packages. The two Mix
-# versions must agree. Branch dispatches can only run a dry run.
-#
-# Test both packages, then attach all six native builds before publishing.
-# Reuse a complete release because rebuilding would change consumers' checksums.
-# Publish ash_vault first so the Rustler package can resolve it from Hex.
-#
-# A dry run tests both packages and checks publication of the parent only.
-# Live publishing needs the HEX_API_KEY repository secret.
+# Push the lightweight native tag on the primary first, then the matching v* tag.
+# Branch dispatches test all six artifacts and dry-run the parent Hex package.
 name: Release
 
 on:
@@ -21,8 +14,11 @@ on:
         default: true
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   OTP_VERSION: "28"
@@ -36,7 +32,7 @@ jobs:
       nif_release_exists: ${{ steps.nif.outputs.exists }}
       dry_run: ${{ steps.mode.outputs.dry_run }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read and check the versions
         id: version
@@ -45,9 +41,9 @@ jobs:
           set -euo pipefail
           parent=$(sed -nE 's/^ *version: "([^"]+)",?$/\1/p' mix.exs | head -1)
           rustler=$(sed -nE 's/^ *@version "([^"]+)"$/\1/p' ash_vault_rustler/mix.exs | head -1)
-          echo "ash_vault=${parent} ash_vault_rustler=${rustler}"
-          if [ -z "$parent" ] || [ "$parent" != "$rustler" ]; then
-            echo "::error::versions disagree: ash_vault=${parent}, ash_vault_rustler=${rustler}"
+          crate=$(sed -nE 's/^version = "([^"]+)"$/\1/p' ash_vault_rustler/native/ashvault_nif/Cargo.toml)
+          if ! [[ "$parent" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [ "$parent" != "$rustler" ] || [ "$parent" != "$crate" ]; then
+            echo "::error::invalid versions: ash_vault=$parent, ash_vault_rustler=$rustler, crate=$crate"
             exit 1
           fi
           if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${parent}" ]; then
@@ -70,32 +66,33 @@ jobs:
             echo "dry_run=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Does the NIF release already exist?
+      - name: Check the primary's native tag and any previous upload
         id: nif
-        shell: bash
+        if: steps.mode.outputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          tag="ash_vault_rustler-v${{ steps.version.outputs.version }}"
-          # Only a successful listing can establish absence. Even an empty release
-          # may belong to a concurrent or interrupted upload.
-          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq ".[] | select(.tag_name == \"$tag\") | .assets | length")
-          if [ -z "$count" ]; then
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          elif [ "$count" -ge 6 ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::${tag} has ${count} of 6 assets. Inspect the partial release before retrying."
+          tag="ash_vault_rustler-v$VERSION"
+          target=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)
+          if [ "$target" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::$tag must be a lightweight tag on the release commit"
             exit 1
           fi
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$tag\") | [.draft, (.assets | length)] | @csv")
+          case "$releases" in
+            "") echo "exists=false" >> "$GITHUB_OUTPUT" ;;
+            false,6) echo "exists=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Inspect incomplete or draft release $tag before retrying"; exit 1 ;;
+          esac
 
   test:
     needs: prepare
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: erlef/setup-beam@v1
         with:
           otp-version: ${{ env.OTP_VERSION }}
@@ -131,79 +128,120 @@ jobs:
           mix test
 
   nif:
-    needs: [prepare, test]
-    if: needs.prepare.outputs.nif_release_exists != 'true' && needs.prepare.outputs.dry_run != 'true'
+    needs: prepare
+    if: needs.prepare.outputs.nif_release_exists != 'true'
     uses: ./.github/workflows/nif-release.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
-    secrets: inherit
 
   publish:
     needs: [prepare, test, nif]
-    # `nif` is skipped when the release already exists or on a dry run; both are fine.
+    permissions:
+      actions: read
+      contents: write
     if: >-
-      always() &&
+      !cancelled() &&
       needs.prepare.result == 'success' &&
       needs.test.result == 'success' &&
-      (needs.nif.result == 'success' || needs.nif.result == 'skipped')
+      (needs.nif.result == 'success' || needs.prepare.outputs.nif_release_exists == 'true')
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
-      HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+      TAG: ash_vault_rustler-v${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: erlef/setup-beam@v1
         with:
           otp-version: ${{ env.OTP_VERSION }}
           elixir-version: ${{ env.ELIXIR_VERSION }}
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Check the Hex key
-        if: env.DRY_RUN != 'true'
-        run: |
-          if [ -z "$HEX_API_KEY" ]; then
-            echo "::error::HEX_API_KEY secret is not set"
-            exit 1
-          fi
+      - name: Collect the six tested archives
+        uses: actions/download-artifact@v8
+        with:
+          # On a retry, require this run's original tested archives.
+          github-token: ${{ github.token }}
+          pattern: libashvault_nif-v${{ env.VERSION }}-*.tar.gz
+          merge-multiple: true
+          path: artifacts
 
-      - name: Publish ash_vault
+      - name: Record the tested checksums
+        working-directory: artifacts
+        run: |
+          set -euo pipefail
+          sha256sum libashvault_nif-v"$VERSION"-nif-*.so.tar.gz | sort -k2 > ../tested.sha256
+          test "$(wc -l < ../tested.sha256)" -eq 6
+
+      - name: Dry-run ash_vault
+        if: env.DRY_RUN == 'true'
         run: |
           mix deps.get
-          if [ "$DRY_RUN" = "true" ]; then
-            mix hex.publish --dry-run --yes
-          else
-            mix hex.publish --yes
+          mix hex.publish --dry-run --yes
+
+      - name: Check the Hex key
+        if: env.DRY_RUN != 'true'
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$HEX_API_KEY"
+          for package in ash_vault ash_vault_rustler; do
+            status=$(curl -sS -o /dev/null -w '%{http_code}' "https://hex.pm/api/packages/$package/releases/$VERSION")
+            if [ "$status" != 404 ]; then
+              echo "::error::Cannot confirm $package $VERSION is unpublished (HTTP $status)"
+              exit 1
+            fi
+          done
+
+      - name: Publish the tested archives together
+        if: env.DRY_RUN != 'true' && needs.nif.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A failed-job retry can reuse the original matrix after the upload succeeded.
+          if ! gh release view "$TAG" >/dev/null; then
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file tested.sha256 artifacts/*.tar.gz
           fi
 
-      - name: Regenerate the NIF checksum against the live release
+      - name: Verify all public downloads before publishing either package
         if: env.DRY_RUN != 'true'
-        id: checksum
         working-directory: ash_vault_rustler
         env:
-          # Compile from source so a stale checksum file cannot fail the compile that
-          # the checksum task itself needs.
           ASH_VAULT_RUSTLER_BUILD: "1"
+          RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH: ${{ runner.temp }}/public-nifs
         run: |
           set -euo pipefail
           mix deps.get
           mix nif.checksum
-          if git diff --quiet -- checksum-Elixir.AshVaultRustler.Native.exs; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          elif [ "${{ needs.prepare.outputs.nif_release_exists }}" = "true" ]; then
-            # The artifacts were already published and checksummed. A different
-            # checksum now means the release assets changed underneath consumers.
-            echo "::error::NIF release assets no longer match the committed checksums"
-            git diff -- checksum-Elixir.AshVaultRustler.Native.exs
-            exit 1
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+          (cd "$RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH" && sha256sum -- *.so.tar.gz) | sort -k2 > ../downloaded.sha256
+          diff -u ../tested.sha256 ../downloaded.sha256
+          manifest=checksum-Elixir.AshVaultRustler.Native.exs
+          if git show "HEAD:ash_vault_rustler/$manifest" | grep -F "libashvault_nif-v$VERSION-" >/dev/null; then
+            git diff --exit-code -- "$manifest"
           fi
+
+      - uses: actions/upload-artifact@v7
+        if: env.DRY_RUN != 'true'
+        with:
+          name: nif-checksum-v${{ env.VERSION }}
+          path: ash_vault_rustler/checksum-Elixir.AshVaultRustler.Native.exs
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Publish ash_vault
+        if: env.DRY_RUN != 'true'
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+        run: |
+          mix deps.get
+          mix hex.publish --yes
 
       - name: Publish ash_vault_rustler
         if: env.DRY_RUN != 'true'
         working-directory: ash_vault_rustler
         env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
           # Depend on ash_vault from Hex, not `path: ".."`; Hex refuses path deps.
           ASH_VAULT_RUSTLER_HEX: "1"
         run: |
@@ -217,20 +255,3 @@ jobs:
             sleep 20
           done
           mix hex.publish --yes
-
-      - name: Commit the new checksum file
-        if: env.DRY_RUN != 'true' && steps.checksum.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          branch="release/nif-checksum-v${VERSION}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git add ash_vault_rustler/checksum-Elixir.AshVaultRustler.Native.exs
-          git commit -m "chore: NIF checksums for v${VERSION}"
-          git push origin "$branch"
-          gh pr create --base main --head "$branch" \
-            --title "chore: NIF checksums for v${VERSION}" \
-            --body "Checksums of the \`ash_vault_rustler-v${VERSION}\` release assets, as shipped in the \`ash_vault_rustler\` ${VERSION} Hex package."

@@ -111,7 +111,7 @@ always wins:
 
 | Error | Meaning | Response |
 |---|---|---|
-| `AshVault.Errors.KeyDestroyed` | the scope was crypto-erased | **revoked**, permanently |
+| `AshVault.Errors.KeyDestroyed` | the scope is tombstoned | **revoked**, permanently |
 | `AshVault.Errors.KeyNotFound` | the claimed key version does not exist | **invalid** |
 | `AshVault.Errors.InvalidMac` | key found, tag wrong: tampered, forged, wrong version, or another scope/resource/field | **invalid** |
 | `AshVault.Errors.ProviderUnavailable` | the provider could not answer | **retry**; nothing was decided |

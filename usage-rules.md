@@ -97,9 +97,11 @@ encrypt :api_key, legacy: MyApp.Encrypted.Binary, decrypt_for: [MyApp.Checks.Sys
   caller-supplied values remain nested in `source_context`. Calculations have no action,
   so an `only:` entry never admits them. Existing `DecryptFor.allowed?/3` callers retain
   action-only context; `allowed?/4` accepts additional context.
-- Backfill/verify the copy by its stored name: `--field vault_<field>`.
-- Stop legacy-only writers and drain pending writes before backfill. A legacy-only
-  write after the batch commits leaves a stale copy that backfill will skip.
+- Drain legacy-only writers before deploying dual writes. If they overlapped,
+  reconcile existing copies before allowing readers to prefer them.
+- Use the stored name as a positional argument. Run
+  `mix ash_vault.backfill MyApp.Account vault_api_key --tenant acme` and then
+  `mix ash_vault.verify MyApp.Account vault_api_key --tenant acme --sample 0`.
 - For randomized legacy types such as Cloak, use a data layer with transactions
   and `FOR UPDATE` row locks. Backfill compares decoded values under lock.
   If a concurrent edit stops the batch, pause writers and retry.
@@ -166,15 +168,15 @@ on the vault and `scope :global` on every resource.
 
 | Error | Meaning | Correct response |
 |---|---|---|
-| `AshVault.Errors.KeyDestroyed` | The provider confirmed erasure. | Show the data as deleted. Don't retry. |
+| `AshVault.Errors.KeyDestroyed` | A tombstone blocks key access. | Check the destroy result before confirming erasure. |
 | `AshVault.Errors.KeyNotFound` | The requested key or version is missing. | Investigate the missing key. |
 | `AshVault.Errors.ProviderUnavailable` | The provider couldn't confirm the key's state. | Alert and retry when the provider recovers. |
 | `AshVault.Errors.ProviderForbidden` | The provider refused the request (`403`). | Check the policy, token and address before retrying. |
 | `AshVault.Errors.CiphertextIntegrityFailed` | Authentication failed. | Investigate tampering or a mismatched tenant, field or key as a security incident. |
 
 - Only a confirmed erasure means the data is gone. Never present an outage as deletion.
-- An OpenBao MAC `400` is rechecked against tombstones and key metadata. Confirmed
-  erasure is `KeyDestroyed`; a missing or retired key version is `KeyNotFound`.
+- An OpenBao MAC `400` is rechecked against tombstones and key metadata. A confirmed
+  tombstone is `KeyDestroyed`; a missing or retired key version is `KeyNotFound`.
   Ambiguous metadata stays unavailable. Pairing the Transit MAC with raw keys raises
   `ArgumentError`; fix the provider configuration instead of retrying.
 - **Never** `rescue`/`catch` AshVault errors and continue with a blank or default value.
@@ -195,7 +197,12 @@ See `usage-rules/rotation_and_erasure.md`.
 ## Caching and logging
 
 - Leave `cache:` off unless you can tolerate the delay after out-of-band erasure.
-  Other nodes can serve keys until the current or historical TTL expires.
+  Allow for a pending provider read plus the current or historical TTL after insertion.
+- For the native cache fixes, upgrade `ash_vault` and `ash_vault_rustler` together.
+  Check that both entries in `mix.lock` are at least 0.3.3.
+- Upgrade all cached providers before changing backends. Older peers cannot
+  acknowledge the new eviction callback. Retry failed erasures after the rollout.
+  Both backends reject refills started before a full flush.
 - Keep plaintext and key material out of logs, telemetry, errors, params and metadata.
   Mark any additional plaintext arguments `sensitive?: true`, just like the generated ones.
 

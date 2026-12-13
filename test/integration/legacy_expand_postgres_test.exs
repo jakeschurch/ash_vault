@@ -86,6 +86,33 @@ defmodule AshVault.LegacyExpandPostgresTest do
     assert {:ok, %{done: 0}} = backfill(org)
   end
 
+  test "the locked reread excludes other writers until commit", %{org: org} do
+    account = legacy_only!(org, "original")
+    id = Ecto.UUID.dump!(account.id)
+    sql = "SELECT id FROM legacy_accounts WHERE id=$1 FOR UPDATE NOWAIT"
+    parent = self()
+    ref = make_ref()
+    on_exit(fn -> :telemetry.detach(ref) end)
+
+    :ok =
+      :telemetry.attach(
+        ref,
+        Repo.config()[:telemetry_prefix] ++ [:query],
+        fn _, _, meta, _ ->
+          if self() == parent and String.contains?(meta.query, "FOR UPDATE") do
+            :telemetry.detach(ref)
+            result = Task.async(fn -> Repo.query(sql, [id]) end) |> Task.await()
+            send(parent, {ref, result})
+          end
+        end,
+        nil
+      )
+
+    assert {:ok, %{done: 1}} = backfill(org)
+    assert_received {^ref, {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}}}
+    assert %{num_rows: 1} = Repo.query!(sql, [id])
+  end
+
   test "a legacy-only edit during encryption stops the entire batch", %{org: org} do
     a = legacy_only!(org, "first")
     b = legacy_only!(org, "second")

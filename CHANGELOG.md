@@ -5,6 +5,25 @@ All notable changes to AshVault are recorded here. The format follows
 
 ## Unreleased
 
+## 0.3.3 - 2026-12-12
+
+If you use the native cache, upgrade **both** `ash_vault` and
+`ash_vault_rustler` to 0.3.3. Check both versions in `mix.lock`.
+
+### Fixed
+
+- Cluster eviction now uses each peer's own cache backend. Upgrade all nodes
+  before switching backends. An older peer cannot acknowledge the new callback.
+  Retry failed erasures after the rollout.
+- Both cache backends reject pending writes after a full flush. The native
+  cache wipes keys on abrupt owner exit and clears temporary copies after reads.
+- Backfill verification rejects negative samples and counts the first and last
+  rows toward the requested sample. Use `--sample 0` before removing legacy data.
+- A tombstone blocks reads even when key deletion failed. The CLI now reminds
+  operators to check the destroy result before confirming erasure.
+- The release workflow verifies all six public native downloads against
+  the tested archives before publishing either Hex package.
+
 ## 0.3.2 - 2026-12-12
 
 ### Fixed

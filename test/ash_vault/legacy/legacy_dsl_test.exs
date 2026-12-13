@@ -4,7 +4,7 @@ defmodule AshVault.Legacy.LegacyDslTest do
 
   alias AshVault.KeyProviders.Memory
 
-  defp source(name, encrypt, actions, attributes \\ "") do
+  defp source(name, encrypt, actions, attributes) do
     """
     defmodule #{name} do
       use Ash.Resource,

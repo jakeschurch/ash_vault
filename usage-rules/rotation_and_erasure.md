@@ -92,8 +92,11 @@ MyApp.Accounts.Organization
 
 ## Telling erasure from failure
 
-- `KeyDestroyed` = erased on purpose. `ProviderUnavailable` = retry/alert. Never map the
-  second to the first. Tombstone reads fail closed: an unreadable or ambiguous tombstone is
+- `KeyDestroyed` means the provider blocks access. A tombstone can precede deletion.
+  `status=already_destroyed` does not retry cleanup. After a failed destroy, repeat the
+  authorized `AshVault.destroy_keys!/2` call in the cluster and require success from
+  every provider that retains keys for the scope.
+- Alert or retry for `ProviderUnavailable`. Never report an outage as deletion. Tombstone reads fail closed: an unreadable or ambiguous tombstone is
   `ProviderUnavailable` (or `ProviderForbidden` when the read is refused with `403`), never
   "not destroyed". `ProviderForbidden` = fix the policy/token/address; do not retry.
 - `CiphertextIntegrityFailed` means tampered bytes, a different tenant/resource/field than

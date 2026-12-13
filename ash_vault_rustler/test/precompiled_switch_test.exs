@@ -1,16 +1,7 @@
 defmodule AshVaultRustler.PrecompiledSwitchTest do
   @moduledoc """
-  The `rustler_precompiled` switch is wired but off, and must stay off until a release
-  exists.
-
-  Pointing `base_url` at a release that is not published does not fail at release time —
-  it fails at *every consumer's* `mix compile`, as a NIF that cannot be downloaded and
-  was not built. This file is the tripwire: flipping `@precompiled_by_default` in
-  `AshVaultRustler.Native` without the rest of the checklist in `README.md` fails here
-  first, in this repository, rather than in somebody else's build.
-
-  When the first release genuinely ships, the assertions below are what you update — and
-  updating them should feel like the deliberate act it is.
+  Consumers download precompiled NIFs by default. Check the switch, the
+  manifest and the target matrix before building a release.
   """
 
   use ExUnit.Case, async: true

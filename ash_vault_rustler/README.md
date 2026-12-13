@@ -10,8 +10,8 @@ already returned to Elixir can still live on the BEAM heap.
 ```elixir
 def deps do
   [
-    {:ash_vault, "~> 0.3.2"},
-    {:ash_vault_rustler, "~> 0.3.2"}
+    {:ash_vault, "~> 0.3.3"},
+    {:ash_vault_rustler, "~> 0.3.3"}
   ]
 end
 ```
@@ -46,9 +46,13 @@ operation reports an error. A generation check stops a lookup that started befor
 eviction from writing its result back afterwards.
 
 If you delete a key directly in OpenBao or erase it from an unconnected node,
-other nodes may keep serving a cached key until it expires. Use the longer of
-`ttl` and `historical_ttl` when deciding how long you can tolerate this. Both
-default to 30 seconds.
+allow for in-flight provider reads plus the longer of `ttl` and `historical_ttl`.
+The TTL starts at insertion. Both default to 30 seconds.
+
+Upgrade all peers before switching cache backends. Each peer now uses its
+own backend for eviction. Older peers cannot acknowledge the new callback.
+Retry failed destroys after the upgrade. Flush disconnected nodes before
+they return to service.
 
 A confirmed `{:error, :destroyed}` can be cached without expiry. A missing
 tombstone, a missing key or a failed request says nothing about whether a
@@ -209,26 +213,26 @@ Artifacts cover Linux GNU and musl, plus macOS, on x86_64 and aarch64. Each uses
 
 ### Releasing both packages
 
-1. Update the versions in both Mix projects and the native crate, plus the changelog.
-   Run the local suites and the release workflow with `dry_run=true` before merging.
-   Also dispatch **NIF release** from the branch with the same version. This runs
-   cipher and cache tests against each packaged archive, using Alpine for musl.
-   A branch run uploads CI artifacts only.
-2. Push the matching `v<version>` tag, for example `v0.3.2`. The release workflow tests
-   both packages, builds all six NIF artifacts and publishes `ash_vault` to Hex.
-3. The workflow generates checksums from the published artifacts, includes them
-   in the Rustler package and pushes `release/nif-checksum-v<version>`. If GitHub
-   blocks automated PRs, check that both packages are live on Hex and open the
-   checksum PR manually against the primary repository. Compare the manifest with
-   the package and all six downloads before merging. A failed PR step alone
-   doesn't require another publish.
-4. Verify both Hex releases and compile the published Rustler package from a clean
-   consumer without forcing a source build. Verify that all six artifacts exist under
-   `ash_vault_rustler-v<version>`.
+1. Update both Mix projects, the native crate and lockfile, and the changelog.
+   Run the suites locally and dispatch **Release** with `dry_run=true` on the
+   branch. It tests all six archives and dry-runs the parent Hex publication.
+2. On the primary Forgejo repository, push a **lightweight** tag named
+   `ash_vault_rustler-v<version>` at the merged commit. Wait until the tag
+   appears on GitHub. Push the signed `v<version>` tag at the same commit.
+   Keeping both tags on the primary prevents the mirror from removing one.
+3. The workflow publishes the six archives together. It compares their public
+   downloads with the tested checksums before publishing `ash_vault` and then
+   `ash_vault_rustler`. Verify both Hex packages and compile them in a clean
+   consumer with the default precompiled build.
+4. Open a checksum PR on Forgejo with `checksum-Elixir.AshVaultRustler.Native.exs`
+   from the Rustler Hex package. Compare it with the `nif-checksum-v<version>`
+   workflow artifact and all six downloads before merging.
 
-Never rebuild or overwrite artifacts of an existing release: a different binary would
-invalidate the checksums already shipped to consumers. The release workflow refuses
-partial artifact releases rather than mixing builds.
+If publication stops before Hex, use **Re-run all jobs** on the original run.
+A complete upload is reused only if it matches that run's tested archives.
+If those artifacts have expired, stop and investigate.
+Investigate any partial upload or partial Hex publication before retrying.
+Never rebuild or replace binaries already pinned by consumers.
 
 ---
 
