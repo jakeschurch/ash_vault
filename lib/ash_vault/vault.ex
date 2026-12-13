@@ -52,7 +52,7 @@ defmodule AshVault.Vault do
 
   Caching is opt-in. A cached key can still decrypt data after an out-of-band erasure.
 
-      # Defaults to a 30-second TTL and 1,024 entries in ETS.
+      # ETS defaults to a 30-second key TTL and up to 1,024 key entries, excluding tombstones.
       use AshVault.Vault, key_provider: MyApp.Keys, cache: true
 
       # tuned
