@@ -377,11 +377,11 @@ defmodule AshVault.KeyProviders.Cached do
           :ok ->
             :ok
 
-          {:error, reason} ->
+          {:error, {:nodes_failed, failures}} ->
             Logger.warning(
               "AshVault: #{inspect(opts.cache_name)} could not evict scope " <>
-                "#{inspect(scope)} after rotation (#{inspect(reason)}); the previous key " <>
-                "version may remain cached for #{opts.ttl}ms after insertion."
+                "#{AshVault.Scope.fingerprint(scope)} on #{length(failures)} node(s) after rotation. " <>
+                "The previous key may remain cached for #{opts.ttl}ms after insertion."
             )
         end
 
@@ -403,8 +403,8 @@ defmodule AshVault.KeyProviders.Cached do
 
   1. Evict everywhere. Bumps the generation, so any read already in flight cannot write
      its result back.
-  2. `provider.destroy/1`. If it fails, return the failure and cache nothing — no
-     tombstone is recorded for an erasure that did not happen.
+  2. `provider.destroy/1`. If it fails, propagate the failure. The provider
+     may have already recorded a tombstone before cleanup failed.
   3. Evict everywhere **again**, and require every node to acknowledge. A read that
      started between steps 1 and 2 saw a live key; this is what removes it. Returning
      `:ok` while a peer still holds the key is the worst outcome available, so a node
@@ -481,7 +481,8 @@ defmodule AshVault.KeyProviders.Cached do
           opts.evict_timeout
         )
 
-      classify_evictions(results, nodes)
+      {failures, _} = Enum.flat_map_reduce(nodes, results, &classify_next/2)
+      failures
     end
   end
 
@@ -497,9 +498,12 @@ defmodule AshVault.KeyProviders.Cached do
   """
   @spec classify_evictions([term()], [node()]) :: [{node(), term()}]
   def classify_evictions(results, nodes) do
-    failures = Enum.flat_map(Enum.zip(results, nodes), &classify_eviction/1)
-    failures ++ Enum.map(Enum.drop(nodes, length(results)), &{&1, :missing_reply})
+    {failures, _} = Enum.flat_map_reduce(nodes, results, &classify_next/2)
+    failures
   end
+
+  defp classify_next(node, []), do: {[{node, :missing_reply}], []}
+  defp classify_next(node, [reply | rest]), do: {classify_eviction({reply, node}), rest}
 
   defp classify_eviction({{:ok, :ok}, _node}), do: []
   defp classify_eviction({{:ok, {:error, reason}}, node}), do: [{node, reason}]

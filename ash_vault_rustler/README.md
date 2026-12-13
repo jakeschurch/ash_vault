@@ -228,9 +228,9 @@ Artifacts cover Linux GNU and musl, plus macOS, on x86_64 and aarch64. Each uses
    from the Rustler Hex package. Compare it with the `nif-checksum-v<version>`
    workflow artifact and all six downloads before merging.
 
-If publication stops before Hex, use **Re-run all jobs** on the original tag.
-Rerunning just the failed jobs can reuse stale release state. A full rerun
-detects a complete upload and checks its hashes against the release notes.
+If publication stops before Hex, use **Re-run all jobs** on the original run.
+A complete upload is reused only if it matches that run's tested archives.
+If those artifacts have expired, stop and investigate.
 Investigate any partial upload or partial Hex publication before retrying.
 Never rebuild or replace binaries already pinned by consumers.
 

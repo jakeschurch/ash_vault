@@ -35,7 +35,7 @@ defmodule Mix.Tasks.AshVault.Verify do
   plaintext differs, or which fails to decrypt at all. The summary names the offending
   primary keys.
 
-      ash_vault.verify=result resource=MyApp.Accounts.User field=email rows=2000 checked=200 mismatches=0
+      ash_vault.verify=result resource=MyApp.Accounts.User field=email tenant=acme rows=2000 checked=200 mismatches=0
       Verified 200 of 2000 row(s) of MyApp.Accounts.User.email: no mismatches.
   """
 

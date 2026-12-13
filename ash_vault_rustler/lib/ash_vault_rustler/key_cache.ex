@@ -154,13 +154,12 @@ defmodule AshVaultRustler.KeyCache do
   @doc """
   Synchronously drop and **zero** every entry for a scope, bumping its generation.
 
-  When this returns, the bytes are gone from this node's memory — not dereferenced, not
-  queued for collection: overwritten.
+  On success, the native cache has overwritten its copy of each key.
   """
   @impl AshVault.KeyCache
   @spec evict_scope(AshVault.KeyCache.name(), AshVault.KeyCache.scope()) :: :ok | {:error, term()}
   def evict_scope(name, scope) when is_binary(scope) do
-    case cache(name) do
+    case published_cache(name) do
       nil -> :ok
       cache -> Native.cache_evict_scope(cache, scope)
     end
@@ -174,7 +173,7 @@ defmodule AshVaultRustler.KeyCache do
   @impl AshVault.KeyCache
   @spec evict_all(AshVault.KeyCache.name()) :: :ok | {:error, term()}
   def evict_all(name) do
-    case cache(name) do
+    case published_cache(name) do
       nil -> :ok
       cache -> Native.cache_evict_all(cache)
     end
@@ -248,6 +247,14 @@ defmodule AshVaultRustler.KeyCache do
     end
   end
 
+  # An exiting owner may already look dead while its native monitor is still wiping keys.
+  defp published_cache(name) do
+    case :persistent_term.get({__MODULE__, name}, nil) do
+      {_epoch, cache} -> cache
+      cache -> cache
+    end
+  end
+
   defp instance(name) do
     case :persistent_term.get({__MODULE__, name}, nil) do
       nil ->
@@ -307,6 +314,8 @@ defmodule AshVaultRustler.KeyCache do
         Keyword.get(opts, :max_bytes, @default_max_bytes)
       )
 
+    # Finish any interrupted shutdown before replacing the published resource.
+    :ok = evict_all(name)
     :persistent_term.put({__MODULE__, name}, {{self(), make_ref()}, cache})
 
     {:ok, %{name: name, cache: cache}}

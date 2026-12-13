@@ -285,6 +285,31 @@ defmodule AshVaultRustler.KeyCacheTest do
     end
 
     @tag backend: AshVaultRustler.KeyCache
+    test "eviction waits for native cleanup even when the owner is exiting", %{
+      backend: backend,
+      name: name,
+      key: key
+    } do
+      publication = :persistent_term.get({backend, name})
+      resource = backend.cache(name)
+      for scope <- ["a", "b"], do: put_current(backend, name, scope, 1, {:key, key}, 60_000)
+      # Model an exiting owner before its native down callback has cleared the resource.
+      {pid, ref} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1_000
+      :persistent_term.put({backend, name}, {{pid, make_ref()}, resource})
+
+      try do
+        assert {:miss, 0} = backend.fetch(name, "a", 1)
+        assert :ok = backend.evict_scope(name, "a")
+        assert {1, 32} = AshVaultRustler.Native.cache_stats(resource)
+        assert :ok = backend.evict_all(name)
+        assert {0, 0} = AshVaultRustler.Native.cache_stats(resource)
+      after
+        :persistent_term.put({backend, name}, publication)
+      end
+    end
+
+    @tag backend: AshVaultRustler.KeyCache
     test "the Rust backend zeroes on eviction", %{backend: backend} do
       assert backend.zeroes_on_evict?()
     end

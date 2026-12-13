@@ -216,6 +216,20 @@ defmodule AshVaultRustler.ClusterEvictionPeerTest do
       :ok
     end
 
+    test "a peer missing the callback cannot expose the scope in rotation logs" do
+      _peer = start_peer!(without_stub: true)
+      scope = "tenant@example.test"
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, 1} = Cached.rotate(scope, opts())
+        end)
+
+      assert log =~ AshVault.Scope.fingerprint(scope)
+      refute log =~ scope
+      refute log =~ "__ash_vault_evict_local__"
+    end
+
     test "a node that does not acknowledge fails the destroy" do
       _bad = start_peer!(answer: {:error, :cache_unavailable})
 

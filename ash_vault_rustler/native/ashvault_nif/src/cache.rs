@@ -264,6 +264,9 @@ impl Cache {
     /// dropped entry is zeroed before this returns.
     pub fn evict_scope(&self, scope: &[u8]) {
         let mut counters = self.counters.lock().expect("cache counters poisoned");
+        if counters.closed {
+            return;
+        }
 
         let mut state = self
             .scopes

@@ -137,6 +137,7 @@ jobs:
   publish:
     needs: [prepare, test, nif]
     permissions:
+      actions: read
       contents: write
     if: >-
       !cancelled() &&
@@ -157,15 +158,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Collect the six tested archives
-        if: needs.nif.result == 'success'
         uses: actions/download-artifact@v8
         with:
+          # On a retry, require this run's original tested archives.
+          github-token: ${{ github.token }}
           pattern: libashvault_nif-v${{ env.VERSION }}-*.tar.gz
           merge-multiple: true
           path: artifacts
 
       - name: Record the tested checksums
-        if: needs.nif.result == 'success'
         working-directory: artifacts
         run: |
           set -euo pipefail
@@ -207,18 +208,14 @@ jobs:
         if: env.DRY_RUN != 'true'
         working-directory: ash_vault_rustler
         env:
-          GH_TOKEN: ${{ github.token }}
           ASH_VAULT_RUSTLER_BUILD: "1"
           RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH: ${{ runner.temp }}/public-nifs
         run: |
           set -euo pipefail
-          gh release view "$TAG" --json body --jq .body | tr -d '\r' | sed '/^$/d' > ../expected.sha256
-          test "$(wc -l < ../expected.sha256)" -eq 6
-          if [ -f ../tested.sha256 ]; then diff -u ../tested.sha256 ../expected.sha256; fi
           mix deps.get
           mix nif.checksum
           (cd "$RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH" && sha256sum -- *.so.tar.gz) | sort -k2 > ../downloaded.sha256
-          diff -u ../expected.sha256 ../downloaded.sha256
+          diff -u ../tested.sha256 ../downloaded.sha256
           manifest=checksum-Elixir.AshVaultRustler.Native.exs
           if git show "HEAD:ash_vault_rustler/$manifest" | grep -F "libashvault_nif-v$VERSION-" >/dev/null; then
             git diff --exit-code -- "$manifest"
