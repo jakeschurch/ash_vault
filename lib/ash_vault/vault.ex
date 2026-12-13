@@ -50,10 +50,9 @@ defmodule AshVault.Vault do
 
   ## Caching keys
 
-  A key cache weakens crypto-erasure from immediate to eventual-within-a-TTL for any
-  erasure that does not go through this vault, so it is opt-in:
+  Caching is opt-in. A cached key can still decrypt data after an out-of-band erasure.
 
-      # safe defaults: 30s TTL, 1024 entries, the pure-Elixir ETS backend
+      # Defaults to a 30-second TTL and 1,024 entries in ETS.
       use AshVault.Vault, key_provider: MyApp.Keys, cache: true
 
       # tuned
@@ -80,10 +79,11 @@ defmodule AshVault.Vault do
   decides the rest. `AshVaultRustler.KeyCache` keeps the authoritative copy outside the
   BEAM heap and zeroes it on `Drop`. `cache: true` never requires the NIF.
 
-  Read `AshVault.KeyProviders.Cached` before enabling this. The short version: the TTL
-  is the maximum time a destroyed tenant stays decryptable when the erasure happened
-  out of band, and erasures routed through this vault are evicted synchronously on every
-  connected node before `destroy!/1` returns.
+  With cluster eviction enabled, `destroy!/1` requires every connected node
+  to acknowledge eviction before reporting success. A disconnected node
+  or an application outside the erasing cluster may keep serving cached keys.
+  Allow for in-flight provider reads plus the longer of `ttl` and `historical_ttl`
+  after insertion. See `AshVault.KeyProviders.Cached` for rollout guidance.
 
   Caching `AshVault.KeyProviders.Memory` is refused with a warning — it is already an
   in-memory map, so a cache in front of it is a second copy and a second eviction path

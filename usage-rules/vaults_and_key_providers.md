@@ -127,13 +127,14 @@ disable automatic retries for rotation requests.
 ## Key caching: leave it off
 
 `cache: true` (or `cache: [ttl: ..., max_entries: ...]`) wraps the provider in a TTL cache.
-Default is off because a cache turns erasure from immediate into "eventually, within the TTL"
-for any destroy that does not go through your vault. If you enable it:
+Caching is off by default. After an out-of-band erasure, a pending provider read
+can still insert the key. Allow for that delay plus the longer of `ttl` and
+`historical_ttl` after insertion.
 
 - Add the generated `MyApp.Vault.CachedKeyProvider` to supervision (`child_specs/0` already
   includes it).
-- Destroy through `AshVault.destroy_keys!/3` (it evicts synchronously), never by deleting
-  keys out of band.
+- Call `AshVault.destroy_keys!/3` in the running cluster. Keep cluster eviction
+  enabled and flush disconnected nodes before returning them to service.
 - `cache: true` over `Memory` is refused with a warning (pointless).
 
 `setup/0` and `child_specs/0` follow Cached and AshVaultRustler.KeyProviders.Opaque
