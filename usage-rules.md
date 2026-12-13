@@ -198,8 +198,8 @@ See `usage-rules/rotation_and_erasure.md`.
 
 - Leave `cache:` off unless you can tolerate the delay after out-of-band erasure.
   Allow for a pending provider read plus the current or historical TTL after insertion.
-- For the native cache fixes, upgrade `ash_vault` and `ash_vault_rustler` together.
-  Check that both entries in `mix.lock` are at least 0.3.3.
+- For the native cache fixes, run `mix deps.update ash_vault ash_vault_rustler`.
+  Both packages must resolve to the same version, at least 0.3.3.
 - Upgrade all cached providers before changing backends. Older peers cannot
   acknowledge the new eviction callback. Retry failed erasures after the rollout.
   Both backends reject refills started before a full flush.

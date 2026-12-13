@@ -2,6 +2,8 @@
 
 AshVaultRustler is an optional native key cache and AES-256-GCM cipher for AshVault.
 Read AshVault's own usage rules before changing encrypted resources or key providers.
+Update both packages together with `mix deps.update ash_vault ash_vault_rustler`.
+Keep the exact AshVault requirement intact when overriding dependency sources.
 
 ## Configure the cipher and registry together
 

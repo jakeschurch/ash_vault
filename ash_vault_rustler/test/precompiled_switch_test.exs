@@ -8,6 +8,12 @@ defmodule AshVaultRustler.PrecompiledSwitchTest do
 
   alias AshVaultRustler.Native
 
+  test "Mix requires the matching AshVault release" do
+    project = Mix.Project.config()
+    version = project[:version]
+    assert {:ash_vault, ^version, _opts} = List.keyfind(project[:deps], :ash_vault, 0)
+  end
+
   test "the default build uses the precompiled NIF" do
     assert Native.precompiled?(),
            """

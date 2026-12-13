@@ -7,6 +7,10 @@ already returned to Elixir can still live on the BEAM heap.
 
 ## Installation
 
+Update both packages with `mix deps.update ash_vault ash_vault_rustler`.
+After 0.3.3, AshVaultRustler requires the exact
+matching AshVault version. Through 0.3.3, check both entries in `mix.lock`.
+
 ```elixir
 def deps do
   [
