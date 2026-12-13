@@ -28,9 +28,9 @@ defmodule AshVault.Errors.KeyDestroyed do
 
   def message(%{scope: scope, key_version: v}) do
     """
-    Encryption key for scope #{inspect(scope)} (version #{inspect(v)}) has been destroyed.
+    Key access for scope #{inspect(scope)} (version #{inspect(v)}) is blocked by a tombstone.
 
-    This data was cryptographically erased and cannot be recovered.
+    Check the destroy result to confirm cleanup.
     """
   end
 end

@@ -4,7 +4,7 @@ defmodule Mix.Tasks.AshVault.KeyInfo do
   @moduledoc """
   Report the key state of an AshVault scope: which provider serves it, what it is called
   there, its current version, when that version was minted, which historical versions are
-  still fetchable, and whether the scope has been crypto-erased.
+  still fetchable, and whether the scope is tombstoned.
 
   This task is read-only in the strongest sense: it **never mints key material**.
   `c:AshVault.KeyProvider.current_key/1` mints version 1 on first use, so an unused scope is
@@ -77,7 +77,7 @@ defmodule Mix.Tasks.AshVault.KeyInfo do
         Shared.kv(base ++ [status: "destroyed"])
 
         Shared.say(
-          "#{inspect(vault)}: scope #{Shared.format(scope)} is DESTROYED — every value encrypted under it is permanently unrecoverable."
+          "#{inspect(vault)}: scope #{Shared.format(scope)} is tombstoned. Check the destroy result to confirm cleanup."
         )
 
       :not_minted ->

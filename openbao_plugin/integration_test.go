@@ -35,7 +35,7 @@ func TestOpenBaoIntegration(t *testing.T) {
 		t.Fatal("cannot create plugin directory")
 	}
 	binary := filepath.Join(plugins, "ashvault-transit")
-	if output, err := exec.Command("rtk", "go", "build", "-trimpath", "-o", binary, "./cmd/ashvault-transit").CombinedOutput(); err != nil {
+	if output, err := exec.Command("go", "build", "-trimpath", "-o", binary, "./cmd/ashvault-transit").CombinedOutput(); err != nil {
 		t.Fatalf("plugin build: %s", output)
 	}
 	freePort := func() int {

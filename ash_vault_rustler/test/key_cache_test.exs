@@ -142,6 +142,36 @@ defmodule AshVaultRustler.KeyCacheTest do
         assert {:ok, _, ^generation} = backend.fetch(name, "acme", :current)
       end
 
+      test "an abrupt owner exit invalidates even a warm cache", %{
+        backend: backend,
+        name: name,
+        key: key
+      } do
+        stop_supervised!(name)
+        {:ok, pid} = backend.start_link(name: name)
+        Process.unlink(pid)
+        ref = Process.monitor(pid)
+        assert :ok = put_current(backend, name, "a", 1, {:key, key}, 60_000)
+        assert {:ok, _, token} = backend.fetch(name, "a", 1)
+        resource = if backend == AshVaultRustler.KeyCache, do: backend.cache(name)
+        Process.exit(pid, :kill)
+        assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 1_000
+        assert {:miss, 0} = backend.fetch(name, "a", 1)
+        if resource, do: assert({0, 0} == AshVaultRustler.Native.cache_stats(resource))
+        start_supervised!({backend, name: name})
+        assert :stale = backend.put(name, "a", 1, {:key, key}, 60_000, token)
+      end
+
+      test "evict_all fences even a first miss", %{name: name, backend: backend, key: key} do
+        assert {:miss, token} = backend.fetch(name, "new", 1)
+        assert :ok = backend.evict_all(name)
+        assert :stale = backend.put(name, "new", 1, {:key, key}, 60_000, token)
+        assert {:miss, fresh} = backend.fetch(name, "new", 1)
+        assert :ok = backend.put(name, "new", 1, {:key, key}, 60_000, fresh)
+        assert :ok = backend.evict_scope(name, "new")
+        assert :stale = backend.put(name, "new", 1, {:key, key}, 60_000, fresh)
+      end
+
       test "evict_all clears everything", %{name: name, backend: backend, key: key} do
         put_current(backend, name, "a", :current, {:key, key}, 60_000)
         put_current(backend, name, "b", :current, {:key, key}, 60_000)

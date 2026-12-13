@@ -106,6 +106,7 @@ defmodule AshVault.Backfill do
     lookup? = !!opts[:lookup?]
 
     with {:ok, batch_size} <- batch_size(opts[:batch_size]),
+         :ok <- validate_sample(opts[:sample]),
          :ok <- ensure_extension(resource),
          {:ok, encrypted} <- fetch_encrypted_field(resource, field),
          :ok <- ensure_searchable(resource, field, encrypted, lookup?, opts),
@@ -535,11 +536,10 @@ defmodule AshVault.Backfill do
   @doc """
   Decrypt a sample of backfilled rows and compare them against the plaintext column.
 
-  The sample is 10% of the rows or #{@max_verify_sample}, whichever is smaller, always
-  including the first and the last row. `sample: 0` checks every row.
-
-  Rows are paged with the same keyset as the backfill, and only the sampled rows are
-  decrypted, so verification costs one table scan and `sample` provider round-trips.
+  The default sample is 10% of the rows rounded down, capped at #{@max_verify_sample}.
+  Every sample includes the first and last row even if the requested size is one.
+  `sample: 0` checks every row. Verification scans the table in primary key order
+  and decrypts only the selected rows.
   """
   @spec verify(plan()) :: {:ok, map()} | {:error, Exception.t(), map()}
   def verify(plan) do
@@ -550,7 +550,12 @@ defmodule AshVault.Backfill do
       |> Ash.Query.select(verify_select(plan))
 
     with {:ok, total} <- safe_count(plan) do
-      stride = stride(total, plan.sample)
+      size =
+        case plan.sample do
+          nil -> max(2, min(@max_verify_sample, div(total, 10)))
+          0 -> total
+          n -> max(2, n)
+        end
 
       {mismatches, checked, _scanned} =
         query
@@ -558,7 +563,7 @@ defmodule AshVault.Backfill do
         |> Enum.reduce({[], 0, 0}, fn record, {mismatches, checked, scanned} ->
           index = scanned + 1
 
-          if sample?(index, total, stride) do
+          if sample?(index, total, size) do
             case check_row(plan, record) do
               :ok -> {mismatches, checked + 1, index}
               {:mismatch, detail} -> {[detail | mismatches], checked + 1, index}
@@ -594,15 +599,12 @@ defmodule AshVault.Backfill do
     error -> {:error, translate_read_error(error, plan)}
   end
 
-  defp stride(_total, 0), do: 1
-  defp stride(total, nil), do: stride_for(total, min(@max_verify_sample, div(total, 10)))
-  defp stride(total, sample), do: stride_for(total, sample)
+  # Divide the gaps between the endpoints evenly, without rounding the stride down.
+  defp sample?(index, total, size) when size >= total or index == 1, do: true
 
-  defp stride_for(_total, sample) when sample <= 0, do: :first_and_last
-  defp stride_for(total, sample), do: max(1, div(total, sample))
-
-  defp sample?(index, total, :first_and_last), do: index == 1 or index == total
-  defp sample?(index, total, stride), do: index == 1 or index == total or rem(index, stride) == 0
+  defp sample?(index, total, size) do
+    div((index - 1) * (size - 1), total - 1) > div((index - 2) * (size - 1), total - 1)
+  end
 
   defp check_row(plan, record) do
     pk = Map.fetch!(record, plan.primary_key)
@@ -778,6 +780,12 @@ defmodule AshVault.Backfill do
 
   defp batch_size(_),
     do: {:error, ArgumentError.exception("--batch-size must be a positive integer")}
+
+  defp validate_sample(nil), do: :ok
+  defp validate_sample(n) when is_integer(n) and n >= 0, do: :ok
+
+  defp validate_sample(_),
+    do: {:error, ArgumentError.exception("--sample must be a non-negative integer")}
 
   defp ensure_extension(resource) do
     if Code.ensure_loaded?(resource) and

@@ -390,7 +390,7 @@ defmodule AshVault.VaultTest do
       error = assert_raise KeyDestroyed, fn -> TenantVault.decrypt!(blob, ctx()) end
       assert error.scope == "acme"
       assert error.key_version == 1
-      assert Exception.message(error) =~ "cryptographically erased"
+      assert Exception.message(error) =~ "blocked by a tombstone"
     end
 
     test "encrypt after destroy raises KeyDestroyed, never minting a fresh key" do

@@ -111,7 +111,7 @@ defmodule AshVault.KeyCache do
   """
   @callback evict_scope(name(), scope()) :: :ok | {:error, term()}
 
-  @doc "Drop everything. Used by tests and by an operator panic button."
+  @doc "Drop everything and invalidate outstanding write tokens, including first misses."
   @callback evict_all(name()) :: :ok | {:error, term()}
 
   @doc "Current entry count and byte total, for tests and telemetry."

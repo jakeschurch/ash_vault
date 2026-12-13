@@ -166,7 +166,7 @@ defmodule AshVault.KeyCaches.ETS do
   end
 
   @doc """
-  Drop everything, bumping the generation of every scope currently known.
+  Drop everything and fence pending writes, including first misses.
   """
   @impl AshVault.KeyCache
   @spec evict_all(AshVault.KeyCache.name()) :: :ok | {:error, term()}
@@ -195,7 +195,7 @@ defmodule AshVault.KeyCaches.ETS do
   end
 
   @doc """
-  The current eviction counter for diagnostics, `0` if never evicted.
+  The eviction count for this scope, including full cache flushes.
 
   This counter is not a write token. Pass the opaque token from `fetch/3` to `put/6`.
   """
@@ -207,8 +207,14 @@ defmodule AshVault.KeyCaches.ETS do
       0
     else
       case :ets.lookup(table, scope) do
-        [{^scope, generation}] -> generation
-        _other -> 0
+        [{^scope, generation}] ->
+          generation
+
+        _other ->
+          case :ets.lookup(table, :flushes) do
+            [{:flushes, count}] -> count
+            [] -> 0
+          end
       end
     end
   end
@@ -305,18 +311,10 @@ defmodule AshVault.KeyCaches.ETS do
   end
 
   def handle_call(:evict_all, _from, state) do
-    scopes =
-      state.entries
-      |> :ets.match({{:"$1", :_}, :_, :_, :_, :_, :_})
-      |> List.flatten()
-      |> Enum.concat(:ets.select(state.generations, [{{:"$1", :_}, [], [:"$1"]}]))
-      |> Enum.uniq()
-
     :ets.delete_all_objects(state.entries)
-
-    Enum.each(scopes, fn scope ->
-      :ets.insert(state.generations, {scope, generation(state.name, scope) + 1})
-    end)
+    # Unknown scopes use the global count. Only individual evictions need their own row.
+    :ets.insert_new(state.generations, {:flushes, 0})
+    :ets.select_replace(state.generations, [{{:"$1", :"$2"}, [], [{{:"$1", {:+, :"$2", 1}}}]}])
 
     {:reply, :ok, %{state | count: 0, tombstones: 0, bytes: 0}}
   end

@@ -449,7 +449,7 @@ defmodule AshVault.KeyProviders.OpenBao do
   The tombstone is committed first: losing the data key before persisting its tombstone
   would let a later `current_key/1` mint a fresh v1 and silently strand every existing
   ciphertext. Presence always gates reads and writes, even if a later transit deletion
-  fails. Repeating `destroy/1` resumes that cleanup and returns `:ok` only after both
+  fails. Repeating `destroy/1` resumes that cleanup and returns `:ok` only after all three
   transit keys are confirmed absent.
   """
   @impl AshVault.KeyProvider

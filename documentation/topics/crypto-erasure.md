@@ -195,9 +195,7 @@ not happen:
 ```
 The provider did not confirm a tombstone for scope acme.
 
-It answered {:ok, %{...}} where `{:error, :destroyed}` was expected, so the
-erasure cannot be reported as complete. Investigate AshVault.KeyProviders.OpenBao before
-assuming this scope is erased.
+Erasure is unconfirmed. Investigate AshVault.KeyProviders.OpenBao before assuming this scope is erased.
 ```
 
 On success:
@@ -207,10 +205,10 @@ ash_vault.destroy_keys=done scope=acme versions_destroyed=3 tombstone=confirmed
 DESTROYED MyApp.Vault scope acme: 3 key version(s), 4 field(s) across 3 resource(s).
 ```
 
-Destroying an already-destroyed scope prints `status=already_destroyed` and exits 0 —
-there is nothing left to lose, so there is no prompt. Destroying a scope that was never
-used exits non-zero: nothing has ever been encrypted under it, and asking to erase it
-probably means the scope key is wrong.
+An existing tombstone prints `status=already_destroyed cleanup=unverified`
+and exits 0 without prompting. This checks access only. If an earlier destroy
+failed, repeat the authorized call below in the running cluster to finish
+cleanup and eviction. The task exits non-zero for an unused scope.
 
 From code, without Mix:
 

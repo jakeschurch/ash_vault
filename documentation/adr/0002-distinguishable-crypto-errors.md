@@ -76,8 +76,8 @@ defp to_public_error(%module{})
 end
 ```
 
-If someone asked you to delete their own data, your API can check their
-identity and confirm the deletion when it sees `KeyDestroyed`.
+Confirm deletion only after the authorized destroy succeeds. A `KeyDestroyed`
+read can also follow an interrupted destroy that left keys behind.
 
 Keep plaintext out of the error structs too. `AshVault.Errors.SerializationFailed`
 redacts the value in `:reason`. `AshVault.Scopes.AshTenant.describe_tenant/1`

@@ -573,10 +573,7 @@ defmodule AshVault.Vault.Runtime do
   """
   @spec destroy!(term(), opts()) :: :ok
   def destroy!(scope, opts) do
-    # v1 has no key cache. When one lands, evict it here *before* destroying, so no
-    # in-flight operation can use a cached copy of a key that is about to be erased:
-    #
-    #     AshVault.KeyCache.evict_scope(scope)
+    # Cached providers handle eviction before and after the underlying destroy.
     case opts.key_provider.destroy(scope) do
       :ok ->
         :ok

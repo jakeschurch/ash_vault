@@ -13,6 +13,8 @@ defmodule AshVaultRustler.Test.EvictStub do
   `AshVault.KeyCache`; the real backends are covered by their own contract suites.
   """
 
+  use AshVault.KeyProviders.Cached, provider: AshVault.KeyProviders.Memory, backend: __MODULE__
+
   @answer_key {__MODULE__, :answer}
 
   @doc """

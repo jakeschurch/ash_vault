@@ -56,6 +56,24 @@ defmodule Mix.Tasks.AshVault.VerifyTest do
     assert output =~ "no mismatches"
   end
 
+  test "rejects invalid sample sizes before reading", %{org: org} do
+    assert_raise Mix.Error, ~r/--sample/, fn ->
+      verify(["AshVault.Test.LegacyUser", "email", "--tenant", org, "--sample=-1"])
+    end
+
+    assert {:error, %ArgumentError{}} =
+             AshVault.Backfill.plan(LegacyUser, :email, tenant: org, verify?: true, sample: 1.5)
+  end
+
+  test "counts the endpoints as part of the requested sample", %{org: org} do
+    backfill(org)
+
+    for {size, checked} <- [{1, 2}, {3, 3}, {5, 5}, {12, 8}] do
+      assert {:ok, %{checked: ^checked}} =
+               AshVault.Backfill.run(LegacyUser, :email, tenant: org, verify?: true, sample: size)
+    end
+  end
+
   test "samples the first and last row by default", %{org: org} do
     backfill(org)
 

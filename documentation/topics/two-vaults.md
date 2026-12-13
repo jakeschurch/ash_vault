@@ -97,11 +97,16 @@ dictionary entry, the next request could pick a different vault for the same row
 2. Start the new provider with `child_specs/0` and run `setup/0`.
 3. Pause readers and writers before changing ciphertext in place. Switching
    the resolver alone would leave existing rows encrypted under the old keys.
-4. Use a migration task to call `decrypt!/2` on the old vault and `encrypt!/2`
+4. Pause erasures during the switch or coordinate them across both providers.
+   Recreate all existing tombstones in the new provider before it can mint
+   keys. Skip erased scopes during migration.
+5. Use a migration task to call `decrypt!/2` on the old vault and `encrypt!/2`
    on the new vault with the correct scope, resource and field. Rebuild lookup
    tokens for searchable fields if the lookup keys change.
-5. Verify each migrated value through the new vault before switching the
+6. Verify each migrated value through the new vault before switching the
    resolver and resuming traffic. Once all resources use the new vault,
    you can point them at it directly and remove the resolver.
 
-Keep the old provider available for any backups you still need to read.
+If you retain old keys to read backups, destroy each erased scope in **both**
+providers and require success from both. The resource action only targets the
+resolved vault. Retire the old keys when the last backup that needs them expires.

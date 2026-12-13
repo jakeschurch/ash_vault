@@ -173,18 +173,17 @@ end
 
 defmodule AshVault.Errors.KeyDestroyed do
   @moduledoc """
-  Raised when the key needed to decrypt a value was deliberately destroyed.
-
-  This is crypto-erasure: the data is unrecoverable by design.
+  The provider reports this scope as destroyed. A tombstone blocks access
+  even when an earlier destroy failed partway through cleanup.
   """
 
   use Splode.Error, fields: [:scope, :key_version, :resource, :field], class: :invalid
 
   def message(%{scope: scope, key_version: v}) do
     """
-    Encryption key for scope #{inspect(scope)} (version #{inspect(v)}) has been destroyed.
+    Key access for scope #{inspect(scope)} (version #{inspect(v)}) is blocked by a tombstone.
 
-    This data was cryptographically erased and cannot be recovered.
+    Check the destroy result to confirm cleanup.
     """
   end
 end

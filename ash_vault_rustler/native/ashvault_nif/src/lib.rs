@@ -50,7 +50,11 @@ mod atoms {
 pub struct CacheResource(Cache);
 
 #[rustler::resource_impl]
-impl Resource for CacheResource {}
+impl Resource for CacheResource {
+    fn down<'a>(&'a self, _env: Env<'a>, _pid: rustler::LocalPid, _monitor: rustler::Monitor) {
+        self.0.close();
+    }
+}
 
 // `DashMap`'s sharded `RwLock` is not `RefUnwindSafe`, which rustler's `NifReturnable`
 // blanket impl requires in order to catch a panic while encoding a return value. The
@@ -109,11 +113,14 @@ fn ttl(raw: i64) -> Option<u64> {
 // ---------------------------------------------------------------------------
 
 #[rustler::nif]
-fn cache_new(max_entries: u64, max_bytes: u64) -> ResourceArc<CacheResource> {
-    ResourceArc::new(CacheResource(Cache::new(
+fn cache_new(env: Env, max_entries: u64, max_bytes: u64) -> NifResult<ResourceArc<CacheResource>> {
+    let cache = ResourceArc::new(CacheResource(Cache::new(
         max_entries as usize,
         max_bytes as usize,
-    )))
+    )));
+    // An untrappable exit skips GenServer.terminate/2, even with readers holding the resource.
+    env.monitor(&cache, &env.pid()).ok_or(Error::BadArg)?;
+    Ok(cache)
 }
 
 #[rustler::nif]

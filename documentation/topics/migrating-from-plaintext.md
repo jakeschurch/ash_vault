@@ -57,6 +57,16 @@ defmodule MyApp.Accounts.User do
     data_layer: AshPostgres.DataLayer,
     extensions: [AshVault]
 
+  postgres do
+    table "users"
+    repo MyApp.Repo
+  end
+
+  multitenancy do
+    strategy :attribute
+    attribute :org_id
+  end
+
   ash_vault do
     vault MyApp.Vault
     scope :tenant
@@ -66,7 +76,7 @@ defmodule MyApp.Accounts.User do
 
   attributes do
     uuid_primary_key :id
-    attribute :org_id, :uuid, allow_nil?: false, public?: true
+    attribute :org_id, :string, allow_nil?: false
     attribute :legacy_email, :string, sensitive?: true
     attribute :email, :string, public?: true
   end
@@ -86,6 +96,11 @@ end
 `backfill_from: :legacy_email` records the source in the resource, so
 `mix ash_vault.backfill` and `mix ash_vault.verify` do not need `--from`. The verifier
 checks it names an attribute that still exists.
+
+Here `org_id` is a string such as `acme`. Match your actual column type.
+`scope :tenant` selects the encryption key. The Ash multitenancy strategy
+restricts which rows the task reads. Check that each tenant sees only its
+own rows before running `--all-tenants`.
 
 Run the migration tasks with this resource while regular traffic stays paused.
 The `:email` calculation reads only `encrypted_email` and returns nil on unfilled
@@ -265,13 +280,13 @@ mix ash_vault.verify MyApp.Accounts.User email --tenant acme
 ```
 
 ```
-ash_vault.verify=result resource=MyApp.Accounts.User field=email rows=2000 checked=200 mismatches=0
+ash_vault.verify=result resource=MyApp.Accounts.User field=email tenant=acme rows=2000 checked=200 mismatches=0
 Verified 200 of 2000 row(s) of MyApp.Accounts.User.email: no mismatches.
 ```
 
-It decrypts a sample and compares to the plaintext column. The default sample is 10% of
-the table or 1000 rows, whichever is smaller, always including the first and the last row;
-`--sample 0` checks every row. It writes nothing.
+The default sample covers 10% of the table rounded down, capped at 1,000 rows.
+The first and last rows are always included, even for `--sample 1`.
+`--sample 0` checks every row. Negative sizes are rejected. Verification writes nothing.
 
 For a `searchable?: true` field it also recomputes the `<field>_lookup` token from the
 value it just decrypted — the same computation a query does — and compares it to the

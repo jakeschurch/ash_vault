@@ -22,16 +22,26 @@ as `:binary` plus an index.
 ## 2. Deploy the transitional resource
 
 ```elixir
+multitenancy do
+  strategy :attribute
+  attribute :org_id
+end
+
 ash_vault do
   vault MyApp.Vault
+  scope :tenant
   encrypt :email, backfill_from: :legacy_email
 end
 
 attributes do
+  attribute :org_id, :string, allow_nil?: false
   attribute :legacy_email, :string, sensitive?: true
   attribute :email, :string, public?: true
 end
 ```
+
+Match `org_id` to the actual tenant column. Verify each tenant can read only its
+own rows. `scope :tenant` alone selects a key without filtering the table.
 
 Only the migration tasks should use this resource until verification succeeds.
 Reads of `:email` return nil for unfilled rows. Writes can make `legacy_email` stale.
@@ -72,7 +82,9 @@ mix ash_vault.verify MyApp.Accounts.User email --tenant acme --sample 0
 
 Decrypts rows and compares with the plaintext column (and recomputes lookup tokens for
 searchable fields). Non-zero exit on any mismatch. Run `--sample 0` (every row) once per
-tenant before cut-over. Verification needs no update action or current data key.
+tenant before cut-over. A positive sample includes both endpoints even for
+`--sample 1`. Negative sizes are invalid. Verification needs no update action
+or current data key.
 On a mismatch, keep both copies and investigate the write history. Never reset
 ciphertext from a potentially stale source. Reconcile and repeat full verification.
 

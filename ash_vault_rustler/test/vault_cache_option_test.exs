@@ -143,7 +143,7 @@ defmodule AshVaultRustler.VaultCacheOptionTest do
 
     test "a tuple provider that is not Cached" do
       assert_raise ArgumentError, ~r/only supported for/, fn ->
-        AshVault.Vault.resolve_cache!(SomeVault, {Memory, []}, [])
+        apply(AshVault.Vault, :resolve_cache!, [SomeVault, {Memory, []}, []])
       end
     end
 

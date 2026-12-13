@@ -105,7 +105,8 @@ defmodule Mix.Tasks.AshVault.DestroyKeysTest do
     output = destroy(["AshVault.Test.EtsUser", "--tenant", scope], "")
 
     assert output =~ "status=already_destroyed"
-    assert output =~ "was already destroyed. Nothing to do."
+    assert output =~ "cleanup=unverified"
+    assert output =~ "Cleanup was not verified."
     refute output =~ "Type the scope back"
   end
 

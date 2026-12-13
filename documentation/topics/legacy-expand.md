@@ -70,17 +70,18 @@ AshVault writes and backfills the copy.
 
 ## Backfill and verify
 
-Before backfilling, stop every process that writes only the legacy column
-and wait for its in-flight writes to finish. Otherwise a writer can wait for
-the row lock, update the legacy column after commit and leave the AshVault
-copy stale. Backfill skips rows that already have a copy.
+Stop legacy-only writers and drain their pending writes **before deploying
+dual writes**. Check that Ash filters rows by tenant on shared tables.
+If old and new writers overlapped, keep `decrypt_for` disabled and reconcile
+existing copies first. A legacy-only edit can leave a stale copy that backfill
+will skip. Verify every row before switching readers.
 
 The copy is an ordinary encrypted field named `stored_as`, backfilled from the legacy
 attribute:
 
 ```bash
 mix ash_vault.backfill MyApp.Account vault_api_key --tenant acme
-mix ash_vault.verify   MyApp.Account vault_api_key --tenant acme
+mix ash_vault.verify   MyApp.Account vault_api_key --tenant acme --sample 0
 ```
 
 On PostgreSQL, backfill encrypts the batch before locking its rows. It then

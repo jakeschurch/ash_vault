@@ -109,7 +109,7 @@ defmodule AshVaultRustler.ClusterEvictionPeerTest do
     %{
       provider: AshVault.KeyProviders.Memory,
       backend: @stub,
-      cache_name: :peer_evict_cache,
+      cache_name: @stub,
       ttl: 30_000,
       historical_ttl: 30_000,
       max_entries: 16,
@@ -134,6 +134,15 @@ defmodule AshVaultRustler.ClusterEvictionPeerTest do
       assert b.node in connected
 
       assert :ok = Cached.evict_scope(@scope, opts())
+    end
+
+    test "the peer evicts through its own backend during a rolling upgrade" do
+      peer = start_peer!(answer: {:error, :peer_backend})
+
+      assert {:error, {:nodes_failed, failures}} =
+               Cached.evict_scope(@scope, opts(backend: AshVault.KeyCaches.ETS))
+
+      assert failures == [{peer.node, :peer_backend}]
     end
 
     test "a peer answering {:error, reason} fails the eviction, named" do
