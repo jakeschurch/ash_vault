@@ -35,7 +35,7 @@ ctx = %AshVault.Context{
 
 | Error | Meaning | Response |
 |---|---|---|
-| `AshVault.Errors.KeyDestroyed` | Scope erased; every tag it issued is revoked | Reject permanently |
+| `AshVault.Errors.KeyDestroyed` | A tombstone revokes every tag from this scope | Reject permanently |
 | `AshVault.Errors.KeyNotFound` | Claimed key version does not exist | Reject as invalid |
 | `AshVault.Errors.InvalidMac` | Key found, tag wrong (tampered/forged/other scope, resource or field) | Reject as invalid |
 | `AshVault.Errors.ProviderUnavailable` | Provider could not answer | **Retry**; nothing was decided |

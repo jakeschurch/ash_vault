@@ -25,16 +25,15 @@ to authorize access, for example through `Ash.Policy.Authorizer`.
 
 | Error | What the attacker learns |
 |---|---|
-| `KeyDestroyed` | this scope has been crypto-erased |
+| `KeyDestroyed` | the provider has tombstoned this scope |
 | `KeyNotFound` | the envelope names a key version the provider does not have |
 | `ProviderUnavailable` | the provider couldn't complete the request |
 | `CiphertextIntegrityFailed` | the AEAD tag did not verify under this scope/resource/field |
 | `KeySizeMismatch` | the deployment's key size disagrees with its cipher |
 
-The envelope already contains the cipher id and key version. **Erasure is
-observable** to someone who can see the error. The stored bytes alone don't
-say whether the provider still has the key. We accept that disclosure to
-operators who need to confirm erasure.
+The envelope already contains the cipher id and key version. An operator
+who sees `KeyDestroyed` also learns that a tombstone blocks access. The
+error alone cannot tell them whether deletion finished.
 
 AES-256-GCM has no padding. A wrong key, a change to the scope, resource or
 field, and a modified ciphertext or tag all produce the same authentication
@@ -45,7 +44,7 @@ and a 12-byte nonce before calling `:crypto`.
 
 Imagine OpenBao goes down. If every read returns "decryption failed",
 you have to check the key store by hand before you can tell a customer
-whether their data was erased.
+whether an outage or a tombstone blocked access.
 
 - For `ProviderUnavailable`, investigate the provider and retry once it recovers.
 - For `KeyDestroyed`, check the erasure request. Retrying won't bring the key back.
@@ -85,8 +84,8 @@ gives `AshVault.Errors.MissingScope` a description of the tenant's shape.
 
 ## Consequences
 
-* Operators can distinguish an outage, erasure and misconfiguration. Anyone
-  who sees `KeyDestroyed` can also tell that a scope was erased.
+* Operators can distinguish an outage, a tombstone and misconfiguration.
+  Anyone who sees `KeyDestroyed` can also identify a tombstoned scope.
 * Your application controls which errors reach callers. See
   [Operations](../../documentation/topics/operations.md) and the threat model.
 * Review error disclosure for each new cipher. The `AshVault.Cipher` behaviour

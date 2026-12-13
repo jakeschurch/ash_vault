@@ -84,7 +84,7 @@ Decrypts rows and compares with the plaintext column (and recomputes lookup toke
 searchable fields). Non-zero exit on any mismatch. Run `--sample 0` (every row) once per
 tenant before cut-over. A positive sample includes both endpoints even for
 `--sample 1`. Negative sizes are invalid. Verification needs no update action
-or current data key.
+or current data key. Checking a searchable token can create a missing lookup key.
 On a mismatch, keep both copies and investigate the write history. Never reset
 ciphertext from a potentially stale source. Reconcile and repeat full verification.
 

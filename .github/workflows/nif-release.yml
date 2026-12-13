@@ -41,7 +41,7 @@ jobs:
           - { target: aarch64-apple-darwin,        os: macos-latest,    nif: "2.16" }
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check the requested version
         shell: bash
@@ -118,7 +118,7 @@ jobs:
             sh ash_vault_rustler/ci/test-precompiled.sh
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.artifact }}
           path: artifacts/${{ steps.package.outputs.artifact }}

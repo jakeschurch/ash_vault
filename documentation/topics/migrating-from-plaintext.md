@@ -142,7 +142,7 @@ mix ash_vault.backfill RESOURCE FIELD [options]
                        ordinary backfill
   --verify             decrypt a sample and compare to the plaintext column — and, for a
                        `searchable?` field, recompute and compare its `<field>_lookup`
-                       token; write nothing
+                       token without updating rows
   --dry-run            report what would be done; write nothing
   --resume-from ID     start after this primary key (one tenant only)
   --sample N           rows to check in `--verify` mode (`0` checks every row)
@@ -286,7 +286,8 @@ Verified 200 of 2000 row(s) of MyApp.Accounts.User.email: no mismatches.
 
 The default sample covers 10% of the table rounded down, capped at 1,000 rows.
 The first and last rows are always included, even for `--sample 1`.
-`--sample 0` checks every row. Negative sizes are rejected. Verification writes nothing.
+`--sample 0` checks every row. Negative sizes are rejected. Verification leaves
+database rows unchanged. Recomputing a token can create a missing lookup key.
 
 For a `searchable?: true` field it also recomputes the `<field>_lookup` token from the
 value it just decrypted — the same computation a query does — and compares it to the

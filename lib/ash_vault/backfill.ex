@@ -868,7 +868,7 @@ defmodule AshVault.Backfill do
          ArgumentError.exception(
            message:
              "`--lookup` and `--verify` cannot be combined: `--lookup` writes and " <>
-               "`--verify` writes nothing, so asking for both names no single run.\n\n" <>
+               "`--verify` leaves rows unchanged. Run these tasks separately.\n\n" <>
                "`--verify` on its own checks #{AshVault.lookup_field_name(field)} for you. " <>
                "It decrypts the sampled row, recomputes the token from the decrypted " <>
                "value and compares it to the stored one, reporting `:lookup_missing` or " <>

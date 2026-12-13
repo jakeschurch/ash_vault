@@ -381,9 +381,9 @@ fails to acknowledge, the operation reports an error.
 
 A disconnected node can still hold a cached key. So can the running app if
 you destroy a key from a separate, unclustered Mix process. Those copies can
-remain usable until they expire. Account for the longer of `ttl` and
-`historical_ttl`, both 30 seconds by default. With `cluster: false`, eviction
-only reaches the local node.
+remain usable until they expire. Allow time for in-flight reads to finish,
+then add the longer of `ttl` and `historical_ttl`. Both default to 30 seconds
+from insertion. With `cluster: false`, eviction only reaches the local node.
 
 ### Lookup tokens leak equality within a scope, by construction
 

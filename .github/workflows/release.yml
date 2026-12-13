@@ -32,7 +32,7 @@ jobs:
       nif_release_exists: ${{ steps.nif.outputs.exists }}
       dry_run: ${{ steps.mode.outputs.dry_run }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read and check the versions
         id: version
@@ -80,14 +80,6 @@ jobs:
             echo "::error::$tag must be a lightweight tag on the release commit"
             exit 1
           fi
-          # Never replace binaries that a published Hex package may already pin.
-          for package in ash_vault ash_vault_rustler; do
-            status=$(curl -sS -o /dev/null -w '%{http_code}' "https://hex.pm/api/packages/$package/releases/$VERSION")
-            if [ "$status" != 404 ]; then
-              echo "::error::Cannot confirm $package $VERSION is unpublished (HTTP $status)"
-              exit 1
-            fi
-          done
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq ".[] | select(.tag_name == \"$tag\") | [.draft, (.assets | length)] | @csv")
           case "$releases" in
@@ -100,7 +92,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: erlef/setup-beam@v1
         with:
           otp-version: ${{ env.OTP_VERSION }}
@@ -157,7 +149,7 @@ jobs:
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       TAG: ash_vault_rustler-v${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: erlef/setup-beam@v1
         with:
           otp-version: ${{ env.OTP_VERSION }}
@@ -166,7 +158,7 @@ jobs:
 
       - name: Collect the six tested archives
         if: needs.nif.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: libashvault_nif-v${{ env.VERSION }}-*.tar.gz
           merge-multiple: true
@@ -190,14 +182,26 @@ jobs:
         if: env.DRY_RUN != 'true'
         env:
           HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
-        run: test -n "$HEX_API_KEY"
+        run: |
+          set -euo pipefail
+          test -n "$HEX_API_KEY"
+          for package in ash_vault ash_vault_rustler; do
+            status=$(curl -sS -o /dev/null -w '%{http_code}' "https://hex.pm/api/packages/$package/releases/$VERSION")
+            if [ "$status" != 404 ]; then
+              echo "::error::Cannot confirm $package $VERSION is unpublished (HTTP $status)"
+              exit 1
+            fi
+          done
 
       - name: Publish the tested archives together
         if: env.DRY_RUN != 'true' && needs.nif.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file tested.sha256 artifacts/*.tar.gz
+          # A failed-job retry can reuse the original matrix after the upload succeeded.
+          if ! gh release view "$TAG" >/dev/null; then
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file tested.sha256 artifacts/*.tar.gz
+          fi
 
       - name: Verify all public downloads before publishing either package
         if: env.DRY_RUN != 'true'
@@ -205,21 +209,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ASH_VAULT_RUSTLER_BUILD: "1"
+          RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH: ${{ runner.temp }}/public-nifs
         run: |
           set -euo pipefail
           gh release view "$TAG" --json body --jq .body | tr -d '\r' | sed '/^$/d' > ../expected.sha256
           test "$(wc -l < ../expected.sha256)" -eq 6
           if [ -f ../tested.sha256 ]; then diff -u ../tested.sha256 ../expected.sha256; fi
           mix deps.get
-          mix nif.checksum | tee ../download.log
-          grep -E '^[a-f0-9]{64}  libashvault_nif-' ../download.log | sort -k2 > ../downloaded.sha256
+          mix nif.checksum
+          (cd "$RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH" && sha256sum -- *.so.tar.gz) | sort -k2 > ../downloaded.sha256
           diff -u ../expected.sha256 ../downloaded.sha256
           manifest=checksum-Elixir.AshVaultRustler.Native.exs
           if git show "HEAD:ash_vault_rustler/$manifest" | grep -F "libashvault_nif-v$VERSION-" >/dev/null; then
             git diff --exit-code -- "$manifest"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: env.DRY_RUN != 'true'
         with:
           name: nif-checksum-v${{ env.VERSION }}

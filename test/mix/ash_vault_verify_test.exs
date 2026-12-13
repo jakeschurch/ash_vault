@@ -74,13 +74,30 @@ defmodule Mix.Tasks.AshVault.VerifyTest do
     end
   end
 
+  test "the smallest sample detects mismatches at both ends", %{org: org} do
+    backfill(org)
+
+    ids =
+      Repo.query!("SELECT id::text FROM legacy_users WHERE org_id::text = $1 ORDER BY id", [org]).rows
+
+    [[first], [last]] = [hd(ids), List.last(ids)]
+
+    Repo.query!("UPDATE legacy_users SET legacy_email = 'changed' WHERE id::text IN ($1, $2)", [
+      first,
+      last
+    ])
+
+    assert {:error, _, %{checked: 2, mismatches: [%{primary_key: ^first}, %{primary_key: ^last}]}} =
+             AshVault.Backfill.run(LegacyUser, :email, tenant: org, verify?: true, sample: 1)
+  end
+
   test "samples the first and last row by default", %{org: org} do
     backfill(org)
 
     output = verify(["AshVault.Test.LegacyUser", "email", "--tenant", org])
 
     assert output =~ "mismatches=0"
-    assert output =~ ~r/checked=[12] /
+    assert output =~ "checked=2 "
   end
 
   test "exits non-zero when a row was never backfilled", %{org: org} do

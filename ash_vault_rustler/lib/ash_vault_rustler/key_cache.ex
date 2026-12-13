@@ -128,7 +128,7 @@ defmodule AshVaultRustler.KeyCache do
       {nil, _} ->
         :ok
 
-      {{epoch, cache}, {epoch, counter}} when is_pid(epoch) or is_reference(epoch) ->
+      {{epoch, cache}, {epoch, counter}} when is_reference(epoch) ->
         {secret, meta} = encode_entry(entry)
 
         result =
@@ -253,8 +253,8 @@ defmodule AshVaultRustler.KeyCache do
       nil ->
         nil
 
-      {owner, cache} when is_pid(owner) ->
-        if Process.alive?(owner), do: {owner, cache}
+      {{owner, epoch}, cache} when is_pid(owner) ->
+        if Process.alive?(owner), do: {epoch, cache}
 
       {epoch, cache} ->
         {epoch, cache}
@@ -307,7 +307,7 @@ defmodule AshVaultRustler.KeyCache do
         Keyword.get(opts, :max_bytes, @default_max_bytes)
       )
 
-    :persistent_term.put({__MODULE__, name}, {self(), cache})
+    :persistent_term.put({__MODULE__, name}, {{self(), make_ref()}, cache})
 
     {:ok, %{name: name, cache: cache}}
   end

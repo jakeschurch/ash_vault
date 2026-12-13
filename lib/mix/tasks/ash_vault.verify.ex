@@ -9,7 +9,8 @@ defmodule Mix.Tasks.AshVault.Verify do
   can make the plaintext column stale. Check which value is current before repairing
   any mismatch.
 
-  Verification needs no update action and never requests a current data key.
+  Verification leaves database rows unchanged and never requests a current
+  data key. Checking a searchable token can create a missing lookup key.
 
   ## Usage
 
@@ -26,7 +27,7 @@ defmodule Mix.Tasks.AshVault.Verify do
       --batch-size N       positive number of rows per read (default 500)
       --sample N           rows to decrypt; `0` checks every row. Default: 10% of the
                            table or 1000 rows, whichever is smaller, always including the
-                           first and the last row.
+                           first and the last row, even for `--sample 1`.
 
   ## Exit status
 
