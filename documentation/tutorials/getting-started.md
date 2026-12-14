@@ -15,7 +15,7 @@ def deps do
   [
     {:ash, "~> 3.37 and >= 3.37.2"},
     {:ash_postgres, "~> 2.15 and >= 2.15.2"},
-    {:ash_vault, "~> 0.3.3"}
+    {:ash_vault, "~> 0.3.4"}
   ]
 end
 ```

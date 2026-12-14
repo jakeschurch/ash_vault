@@ -5,8 +5,13 @@ All notable changes to AshVault are recorded here. The format follows
 
 ## Unreleased
 
+## 0.3.4 - 2026-12-14
+
+### Fixed
+
 - AshVaultRustler now requires its exact AshVault version. Mix rejects
-  mismatched releases when resolving dependencies.
+  mismatched releases when resolving dependencies. Upgrade both packages
+  with `mix deps.update ash_vault ash_vault_rustler`.
 
 ## 0.3.3 - 2026-12-12
 
