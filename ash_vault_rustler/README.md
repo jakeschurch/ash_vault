@@ -224,15 +224,17 @@ Artifacts cover Linux GNU and musl, plus macOS, on x86_64 and aarch64. Each uses
    `ash_vault_rustler-v<version>` at the merged commit. Wait until the tag
    appears on GitHub. Push the signed `v<version>` tag at the same commit.
    Keeping both tags on the primary prevents the mirror from removing one.
-3. The workflow publishes the six archives together. It compares their public
-   downloads with the tested checksums before publishing `ash_vault` and then
-   `ash_vault_rustler`. Verify both Hex packages and compile them in a clean
-   consumer with the default precompiled build.
+3. GitHub publishes all six native archives and compares the downloads with
+   the tested checksums. GitHub publishes to Hex by default. When the repository
+   variable `HEX_PUBLISHER=margo` is set, only Margo publishes to Hex. Follow
+   the [signed release](https://github.com/jakeschurch/ash_vault/blob/main/ci/releases/hex/release.yaml) in the source repository.
+   Verify both Hex packages and compile them in a clean consumer with the
+   default precompiled build.
 4. Open a checksum PR on Forgejo with `checksum-Elixir.AshVaultRustler.Native.exs`
    from the Rustler Hex package. Compare it with the `nif-checksum-v<version>`
    workflow artifact and all six downloads before merging.
 
-If publication stops before Hex, use **Re-run all jobs** on the original run.
+If GitHub publication stops before Hex, use **Re-run all jobs** on the original run.
 A complete upload is reused only if it matches that run's tested archives.
 If those artifacts have expired, stop and investigate.
 Investigate any partial upload or partial Hex publication before retrying.

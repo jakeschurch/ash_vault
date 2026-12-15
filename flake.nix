@@ -43,9 +43,19 @@
           go
         ];
 
-        beam = with pkgs; [ erlang_28 elixir_1_18 ];
+        beam = with pkgs.beam28Packages; [ erlang elixir_1_18 ];
       in
       {
+        # Mount the pinned build tools read-only in the two Margo preparation pods.
+        packages.hex-prepare-tools = pkgs.buildEnv {
+          name = "ash-vault-hex-prepare-tools";
+          paths = beam ++ (with pkgs; [
+            bash cacert coreutils curl diffutils findutils gawk gitMinimal
+            gnugrep gnused gnutar gzip openssh python3
+            gcc gnumake pkg-config cargo rustc
+          ]);
+        };
+
         # Default: native tooling only, inheriting the host's Elixir/OTP.
         #
         # Deliberate. The host runs Elixir 1.20.4 / OTP 29 and the whole suite
