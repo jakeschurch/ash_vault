@@ -50,7 +50,7 @@ defmodule AshVault.Dsl do
         doc:
           "Domain to pre-check the generated unique identity against, in a before_action " <>
             "hook. Required for `unique?: true` on a data layer that cannot enforce " <>
-            "uniqueness itself (ETS, Mnesia); it costs a read on every write."
+            "uniqueness itself (Mnesia or ETS outside a transaction group). It costs a read on every write."
       ],
       normalize: [
         type: {:or, [{:in, [:none, :downcase, :downcase_trim]}, :mfa, {:fun, 1}]},

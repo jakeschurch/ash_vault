@@ -3,7 +3,7 @@ defmodule AshVault.UniqueOnEtsTest do
   `unique?: true` on a data layer that cannot enforce an identity itself.
 
   PostgreSQL enforces `<field>_lookup` uniqueness with a real unique index and needs
-  nothing else. ETS and Mnesia have no such mechanism: Ash refuses to accept an identity
+  nothing else. On Mnesia and ETS outside a transaction group, Ash rejects an identity
   there without `pre_check_with`
   (`deps/ash/lib/ash/data_layer/verifiers/require_pre_check_with.ex:26-40`), and AshVault
   will not set it silently, because it is a read action on every write
@@ -207,6 +207,44 @@ defmodule AshVault.UniqueOnEtsTest do
       assert {:ok, _} = create(nil)
 
       assert 4 == length(Ash.read!(EtsUniqueUser))
+    end
+  end
+
+  if Code.ensure_loaded?(Ash.DataLayer.Ets.Verifiers.RequirePreCheckWith) do
+    defmodule GroupedUser do
+      use Ash.Resource,
+        domain: AshVault.UniqueOnEtsTest.Domain,
+        data_layer: Ash.DataLayer.Ets,
+        extensions: [AshVault]
+
+      ets do
+        transaction_group(__MODULE__)
+      end
+
+      ash_vault do
+        vault AshVault.Test.Support.GlobalVault
+        scope :global
+        encrypt :email, searchable?: true, unique?: true, normalize: :downcase_trim
+      end
+
+      attributes do
+        uuid_primary_key :id
+        attribute :email, :string, public?: true
+      end
+
+      actions do
+        default_accept :*
+        defaults [:read, create: :*]
+      end
+    end
+
+    test "ETS transaction groups enforce the lookup identity without a pre-check" do
+      assert {:ok, _} = Ash.create(GroupedUser, %{email: "group@example.com"})
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               Ash.create(GroupedUser, %{email: " Group@Example.com "})
+
+      assert 1 == length(Ash.read!(GroupedUser))
     end
   end
 

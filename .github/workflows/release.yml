@@ -149,6 +149,7 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       TAG: ash_vault_rustler-v${{ needs.prepare.outputs.version }}
+      HEX_PUBLISHER: ${{ vars.HEX_PUBLISHER || 'github' }}
     steps:
       - uses: actions/checkout@v7
       - uses: erlef/setup-beam@v1
@@ -180,11 +181,12 @@ jobs:
           mix hex.publish --dry-run --yes
 
       - name: Check the Hex key
-        if: env.DRY_RUN != 'true'
+        if: env.DRY_RUN != 'true' && env.HEX_PUBLISHER != 'margo'
         env:
           HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
         run: |
           set -euo pipefail
+          test "$HEX_PUBLISHER" = github
           test -n "$HEX_API_KEY"
           for package in ash_vault ash_vault_rustler; do
             status=$(curl -sS -o /dev/null -w '%{http_code}' "https://hex.pm/api/packages/$package/releases/$VERSION")
@@ -230,7 +232,7 @@ jobs:
           overwrite: true
 
       - name: Publish ash_vault
-        if: env.DRY_RUN != 'true'
+        if: env.DRY_RUN != 'true' && env.HEX_PUBLISHER == 'github'
         env:
           HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
         run: |
@@ -238,7 +240,7 @@ jobs:
           mix hex.publish --yes
 
       - name: Publish ash_vault_rustler
-        if: env.DRY_RUN != 'true'
+        if: env.DRY_RUN != 'true' && env.HEX_PUBLISHER == 'github'
         working-directory: ash_vault_rustler
         env:
           HEX_API_KEY: ${{ secrets.HEX_API_KEY }}

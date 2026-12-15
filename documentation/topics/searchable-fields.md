@@ -171,9 +171,10 @@ The DSL rejects `unique?: true` without a lookup token.
   must pass to `Ash.get/3` and upserts.
 * **Multiple rows can have a nil value.** The default `nils_distinct?: true`
   matches a standard PostgreSQL unique index.
-* **ETS and Mnesia need a pre-check.** These data layers lack a database
-  constraint. Ash requires a domain to check the identity, so you need to
-  opt in explicitly.
+* **ETS transaction groups enforce identities on write.** If your Ash version
+  supports `transaction_group`, resources in a group need no pre-check.
+* **Mnesia and ETS outside a transaction group need a pre-check.** Supply
+  the domain explicitly.
 
   ```elixir
   encrypt :email, searchable?: true, unique?: true, pre_check_with: MyApp.Domain

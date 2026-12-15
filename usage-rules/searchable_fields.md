@@ -60,8 +60,9 @@ Adds identity `<field>_lookup_unique` on the token. Requires `searchable?: true`
 tenant**; `nil` never conflicts.
 
 - PostgreSQL enforces it with a unique index; nothing else needed.
-- ETS/Mnesia cannot: add `pre_check_with: MyApp.Domain`. It costs a read per write and is not
-  race-free.
+- ETS transaction groups enforce the identity on write when supported by Ash.
+- For Mnesia or ETS outside a transaction group, add `pre_check_with: MyApp.Domain`.
+  It costs a read per write and concurrent writes can race.
 - To upsert by email, set `upsert? true, upsert_identity: :email_lookup_unique`.
   Omit `upsert_fields` or include `[:encrypted_email, :email_lookup]` together. This
   pairing also applies to conflicts on other identities. A call-site override selecting

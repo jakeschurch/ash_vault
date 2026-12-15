@@ -1,0 +1,23 @@
+apiVersion: ci.foundrybox.dev/v1alpha1
+kind: Release
+metadata:
+  name: ash-vault-hex
+  namespace: argo
+spec:
+  queue: ash-vault
+  tagSource: Semver
+  onMerge:
+    steps:
+      - name: prepare
+        template: ash-vault-hex-prepare
+        required: true
+      - name: prepare-rustler
+        template: ash-vault-rustler-hex-prepare
+        required: true
+  afterDeploy:
+    steps:
+      - name: publish
+        template: ash-vault-hex-publish
+        required: true
+        needs: [prepare, prepare-rustler]
+        needsOutputs: true

@@ -220,19 +220,22 @@ Artifacts cover Linux GNU and musl, plus macOS, on x86_64 and aarch64. Each uses
 1. Update both Mix projects, the native crate and lockfile, and the changelog.
    Run the suites locally and dispatch **Release** with `dry_run=true` on the
    branch. It tests all six archives and dry-runs the parent Hex publication.
-2. On the primary Forgejo repository, push a **lightweight** tag named
-   `ash_vault_rustler-v<version>` at the merged commit. Wait until the tag
-   appears on GitHub. Push the signed `v<version>` tag at the same commit.
-   Keeping both tags on the primary prevents the mirror from removing one.
-3. The workflow publishes the six archives together. It compares their public
-   downloads with the tested checksums before publishing `ash_vault` and then
-   `ash_vault_rustler`. Verify both Hex packages and compile them in a clean
-   consumer with the default precompiled build.
+2. Merge the paired version bump to Forgejo `main`. Once automatic tagging is
+   enabled, the tagger creates the lightweight `ash_vault_rustler-v<version>`
+   and signed `v<version>` tags on that merge. Until cutover, push the
+   lightweight tag to Forgejo manually, wait for it to appear on GitHub,
+   then push the signed tag to Forgejo at the same commit.
+3. GitHub publishes all six native archives and compares the downloads with
+   the tested checksums. GitHub publishes to Hex by default. When the repository
+   variable `HEX_PUBLISHER=margo` is set, only Margo publishes to Hex. Follow
+   the [signed release](https://github.com/jakeschurch/ash_vault/blob/main/ci/releases/hex/release.yaml) in the source repository.
+   Verify both Hex packages and compile them in a clean consumer with the
+   default precompiled build.
 4. Open a checksum PR on Forgejo with `checksum-Elixir.AshVaultRustler.Native.exs`
    from the Rustler Hex package. Compare it with the `nif-checksum-v<version>`
    workflow artifact and all six downloads before merging.
 
-If publication stops before Hex, use **Re-run all jobs** on the original run.
+If GitHub publication stops before Hex, use **Re-run all jobs** on the original run.
 A complete upload is reused only if it matches that run's tested archives.
 If those artifacts have expired, stop and investigate.
 Investigate any partial upload or partial Hex publication before retrying.
