@@ -92,7 +92,49 @@ defmodule AshVault.Macaroon.MacaroonTest do
   defp advance(seconds),
     do: :persistent_term.put(@clock, DateTime.add(DateTime.utc_now(), seconds, :second))
 
+  def strong_rand_bytes(32), do: :erlang.error(:low_entropy)
+
+  # Compile a private copy without replacing the running verifier or :crypto.
+  defp with_runtime_probe(rng, check) do
+    path = Path.expand("../../../lib/ash_vault/macaroon/runtime.ex", __DIR__)
+    {:defmodule, meta, [_name, body]} = path |> File.read!() |> Code.string_to_quoted!()
+
+    body =
+      Macro.prewalk(body, fn
+        {:., meta, [:crypto, :strong_rand_bytes]} -> {:., meta, [rng, :strong_rand_bytes]}
+        node -> node
+      end)
+
+    probe = __MODULE__.RuntimeProbe
+    [{^probe, beam}] = Code.compile_quoted({:defmodule, meta, [probe, body]}, path)
+
+    try do
+      check.(probe, beam)
+    after
+      :code.delete(probe)
+      :code.purge(probe)
+    end
+  end
+
   describe "generated surface" do
+    test "the verifier compiles reproducibly" do
+      digest = fn _, beam -> :crypto.hash(:sha256, beam) end
+
+      assert with_runtime_probe(:crypto, digest) == with_runtime_probe(:crypto, digest)
+    end
+
+    test "low entropy during signature verification is a retryable outage", %{client: client} do
+      {:ok, token} = mint(client)
+      definition = AshVault.Info.macaroon(ApiClient, :api)
+
+      with_runtime_probe(__MODULE__, fn probe, _ ->
+        assert {:error, %ProviderUnavailable{provider: :crypto, reason: :low_entropy}} =
+                 probe.verify(ApiClient, definition, token, [])
+      end)
+
+      assert {:ok, _} = verify(token)
+    end
+
     test "a mint action, a verifying read and code interfaces" do
       assert %{type: :action, returns: Ash.Type.String} =
                Ash.Resource.Info.action(ApiClient, :mint_api)
@@ -259,7 +301,7 @@ defmodule AshVault.Macaroon.MacaroonTest do
     end
 
     test "every pre-signature failure looks the same to the caller; telemetry has the detail",
-         %{env: env, client: client} do
+         %{env: env, token: token} do
       {:ok, erased_token} =
         ApiClient.mint_api(
           Ash.create!(ApiClient, %{name: "gone", org_id: "gone"},
@@ -273,7 +315,6 @@ defmodule AshVault.Macaroon.MacaroonTest do
 
       {:ok, erased} = Envelope.decode(erased_token)
       :ok = AshVault.destroy_keys!(AshVault.Test.Vault, "gone")
-      _ = client
 
       cases = [
         {"avtest_garbage", :malformed},
@@ -291,6 +332,7 @@ defmodule AshVault.Macaroon.MacaroonTest do
       end
 
       assert Memory.get_key("nosuchtenant", 1, :mac) == {:error, :not_found}
+      assert {:ok, _} = verify(token, context: %{remote_ip: "10.0.0.1"})
     end
 
     test "a request tenant that disagrees is checked only after the signature", %{
