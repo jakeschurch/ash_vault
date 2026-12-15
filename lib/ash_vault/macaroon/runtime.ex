@@ -19,8 +19,8 @@ defmodule AshVault.Macaroon.Runtime do
     * `AshVault.Errors.MacaroonRevoked` — `:key_retired` (outside
       `accepted_key_versions`), or `:scope_destroyed` when erasure lands between the
       signature check and the key-window check
-    * `AshVault.Errors.ProviderUnavailable` — unchanged from the vault; retry. Never
-      turned into "invalid", and never into "valid"
+    * `AshVault.Errors.ProviderUnavailable` — vault outage or insufficient local
+      entropy; retry. Never turned into "invalid", and never into "valid"
     * a configuration fault from the vault (`PurposeUnsupported`, `KeySizeMismatch`,
       `OpaqueKeyUnsupported`), unchanged
 
@@ -335,25 +335,36 @@ defmodule AshVault.Macaroon.Runtime do
   # own latency for a missing key versus a present one, and — under OpenBaoTransit — the
   # `transit/hmac` round trip a real verification makes and this path does not.
   defp check_signature(vault, ctx, env) do
-    root = vault.mac_at!(Chain.root_data(env), env.key_version, ctx)
+    # Draw on every signature check so the BEAM is reproducible and randomness
+    # costs the same whether the provider finds a key or not.
+    throwaway_key = throwaway_key!()
 
-    if Chain.equal?(Chain.extend(root, env.caveats), env.sig),
-      do: :ok,
-      else: {:error, {:pre_signature, :bad_signature}}
-  rescue
-    KeyDestroyed ->
-      equalize(env)
-      {:error, {:pre_signature, :scope_destroyed}}
+    try do
+      root = vault.mac_at!(Chain.root_data(env), env.key_version, ctx)
 
-    KeyNotFound ->
-      equalize(env)
-      {:error, {:pre_signature, :unknown_key_version}}
+      if Chain.equal?(Chain.extend(root, env.caveats), env.sig),
+        do: :ok,
+        else: {:error, {:pre_signature, :bad_signature}}
+    rescue
+      KeyDestroyed ->
+        equalize(env, throwaway_key)
+        {:error, {:pre_signature, :scope_destroyed}}
+
+      KeyNotFound ->
+        equalize(env, throwaway_key)
+        {:error, {:pre_signature, :unknown_key_version}}
+    end
   end
 
-  @throwaway_key :crypto.strong_rand_bytes(32)
+  defp throwaway_key! do
+    :crypto.strong_rand_bytes(32)
+  catch
+    :error, :low_entropy ->
+      raise AshVault.Errors.ProviderUnavailable, provider: :crypto, reason: :low_entropy
+  end
 
-  defp equalize(env) do
-    @throwaway_key
+  defp equalize(env, throwaway_key) do
+    throwaway_key
     |> AshVault.Macs.HmacSha256.hmac(AshVault.Mac.frame(Chain.root_data(env), ""))
     |> Chain.extend(env.caveats)
     |> Chain.equal?(env.sig)
