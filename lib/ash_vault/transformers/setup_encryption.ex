@@ -33,7 +33,7 @@ defmodule AshVault.Transformers.SetupEncryption do
        the generated unique index and to the eager/pre-check query, whenever
        `all_tenants?` is false. See the comment on `add_lookup_identity/3`.
 
-       On a data layer that cannot enforce an identity natively — ETS, Mnesia — this is a
+       On a data layer that cannot enforce an identity natively, this is a
        DSL error unless the field also carries `pre_check_with:`. See
        `verify_uniqueness_enforceable!/2`.
     7. a `:by_<name>` read action taking the plaintext as a `sensitive?: true` argument,
@@ -459,22 +459,8 @@ defmodule AshVault.Transformers.SetupEncryption do
     )
   end
 
-  # A data layer that cannot enforce an identity itself — ETS, Mnesia — adds
-  # `Ash.DataLayer.Verifiers.RequirePreCheckWith` to its verifier list, and that verifier
-  # rejects any identity with no `pre_check_with`
-  # (deps/ash/lib/ash/data_layer/verifiers/require_pre_check_with.ex:26-40).
-  #
-  # Left alone, `unique?: true` on such a resource fails with that verifier's message,
-  # which names Ash internals and an identity the user never wrote — it reads as an
-  # AshVault bug with no actionable fix.
-  #
-  # AshVault does not set `pre_check_with` for them, deliberately. It *works*: the
-  # pre-check hook runs after `AshVault.Changes.Encrypt`, so the token is on the changeset
-  # by the time the check queries for it, and a duplicate really is rejected. But it is a
-  # full read action on every single write
-  # (`deps/ash/lib/ash/changeset/changeset.ex:3261-3330`), and silently adding a query per
-  # write to make a DSL option compile is not a trade to make on the user's behalf. So it
-  # is an explicit opt-in, and the error says so.
+  # Explain the required pre-check before Ash reports the generated identity.
+  # Never add a read on every write without explicit opt-in.
   defp verify_uniqueness_enforceable!(dsl, field) do
     if is_nil(field.pre_check_with) and not native_identity_enforcement?(dsl) do
       raise Spark.Error.DslError,
@@ -485,9 +471,8 @@ defmodule AshVault.Transformers.SetupEncryption do
         #{inspect(Ash.DataLayer.data_layer(dsl))} cannot enforce a unique identity itself.
 
         PostgreSQL enforces `#{AshVault.lookup_field_name(field.name)}` uniqueness with a
-        real unique index, so nothing extra is needed there. ETS and Mnesia have no such
-        mechanism: Ash can only enforce it by running a read before every write, and it
-        refuses to pretend otherwise.
+        real unique index. Mnesia and ETS outside a transaction group require a
+        read before every write.
 
         Opt into that read explicitly:
 
@@ -515,8 +500,21 @@ defmodule AshVault.Transformers.SetupEncryption do
         true
 
       data_layer ->
-        not (Code.ensure_loaded?(data_layer) and function_exported?(data_layer, :verifiers, 0) and
-               Ash.DataLayer.Verifiers.RequirePreCheckWith in data_layer.verifiers())
+        if Code.ensure_loaded?(data_layer) and function_exported?(data_layer, :verifiers, 0) do
+          not Enum.any?(data_layer.verifiers(), fn
+            Ash.DataLayer.Verifiers.RequirePreCheckWith ->
+              true
+
+            # Newer Ash versions enforce identities inside ETS transaction groups.
+            Ash.DataLayer.Ets.Verifiers.RequirePreCheckWith ->
+              !Spark.Dsl.Extension.get_opt(dsl, [:ets], :transaction_group, nil, true)
+
+            _ ->
+              false
+          end)
+        else
+          true
+        end
     end
   end
 
