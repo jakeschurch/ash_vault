@@ -14,8 +14,8 @@ version. For older releases, check both entries in `mix.lock`.
 ```elixir
 def deps do
   [
-    {:ash_vault, "~> 0.3.4"},
-    {:ash_vault_rustler, "~> 0.3.4"}
+    {:ash_vault, "~> 0.3.5"},
+    {:ash_vault_rustler, "~> 0.3.5"}
   ]
 end
 ```
