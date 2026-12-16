@@ -5,6 +5,15 @@ All notable changes to AshVault are recorded here. The format follows
 
 ## Unreleased
 
+## 0.3.5 - 2026-12-16
+
+### Fixed
+
+- The macaroon verifier generates its throwaway key at runtime so random
+  bytes no longer change the compiled module between builds.
+- Resources in an Ash ETS transaction group can enforce unique lookup
+  identities on write without an extra pre-check.
+
 ## 0.3.4 - 2026-12-14
 
 ### Fixed
