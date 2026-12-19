@@ -40,7 +40,8 @@ defmodule AshVault do
   @transformers [
     AshVault.Transformers.ExpandAttributes,
     AshVault.Transformers.SetupEncryption,
-    AshVault.Transformers.SetupMacaroons
+    AshVault.Transformers.SetupMacaroons,
+    AshVault.Transformers.SetupLeases
   ]
 
   @verifiers [

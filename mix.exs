@@ -52,6 +52,7 @@ defmodule AshVault.MixProject do
         "documentation/topics/searchable-fields.md",
         "documentation/topics/key-purposes-and-macs.md",
         "documentation/topics/macaroons.md",
+        "documentation/topics/leases.md",
         "documentation/topics/macaroon-rotation.md",
         "documentation/topics/threat-model.md",
         "documentation/topics/operations.md",
@@ -94,8 +95,18 @@ defmodule AshVault.MixProject do
           AshVault.Transformers.ExpandAttributes,
           AshVault.Transformers.SetupEncryption,
           AshVault.Transformers.SetupMacaroons,
+          AshVault.Transformers.SetupLeases,
           AshVault.Verifiers.VerifyVault,
           AshVault.Verifiers.VerifyMacaroons
+        ],
+        Leases: [
+          AshVault.Lease,
+          AshVault.Lease.Strategy,
+          AshVault.Lease.Postgres,
+          AshVault.Lease.Postgres.Resource,
+          AshVault.Lease.OpenBao,
+          AshVault.Lease.Error,
+          AshVault.Checks.HoldsLease
         ],
         Macaroons: [
           AshVault.Macaroon,

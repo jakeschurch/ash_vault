@@ -316,6 +316,43 @@ defmodule AshVault.Dsl do
     ]
   }
 
+  @lease %Spark.Dsl.Entity{
+    name: :lease,
+    describe: "Generate scoped lease actions. See [Leases](leases.md).",
+    target: AshVault.Lease,
+    args: [:name],
+    identifier: :name,
+    schema: [
+      name: [type: :atom, required: true, doc: "Suffix of the generated actions."],
+      strategy: [
+        type: {:tuple, [:atom, :keyword_list]},
+        required: true,
+        doc: "Strategy module and configuration. Keep credentials out of the DSL."
+      ],
+      requires: [
+        type: {:in, [:exclusive, :transactional, :coordination, :credential]},
+        required: true,
+        doc: "Capability the strategy must support."
+      ],
+      scope: [
+        type: {:wrap_list, :atom},
+        required: true,
+        doc: "Resource attributes defining the leased object within the vault scope."
+      ],
+      holder: [
+        type: {:wrap_list, :atom},
+        required: true,
+        doc: "Stable identity fields read from the authenticated Ash actor."
+      ],
+      ttl: [
+        type: :pos_integer,
+        required: true,
+        doc: "Lifetime per acquisition or renewal in seconds."
+      ],
+      renewable?: [type: :boolean, default: false, doc: "Generate a renewal action."]
+    ]
+  }
+
   @key_lifecycle %Spark.Dsl.Section{
     name: :key_lifecycle,
     describe: "Generate generic actions for key rotation and cryptographic erasure.",
@@ -328,7 +365,7 @@ defmodule AshVault.Dsl do
   @ash_vault %Spark.Dsl.Section{
     name: :ash_vault,
     describe: "Configure encrypted attributes for this resource.",
-    entities: [@encrypt, @macaroon],
+    entities: [@encrypt, @macaroon, @lease],
     sections: [@key_lifecycle],
     schema: [
       vault: [

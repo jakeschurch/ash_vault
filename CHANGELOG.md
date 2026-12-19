@@ -5,6 +5,10 @@ All notable changes to AshVault are recorded here. The format follows
 
 ## Unreleased
 
+- Declare scoped leases with typed holder identities, generated Ash actions,
+  a `HoldsLease` policy check and strategy capability checks. PostgreSQL
+  supports exclusive ownership and OpenBao supports dynamic credentials.
+
 ## 0.3.5 - 2026-12-16
 
 ### Fixed
