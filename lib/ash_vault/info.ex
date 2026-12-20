@@ -102,6 +102,16 @@ defmodule AshVault.Info do
     resource_or_dsl |> ash_vault() |> Enum.filter(&match?(%Encrypted{}, &1))
   end
 
+  @doc "Every lease declared on a resource."
+  def leases(resource_or_dsl) do
+    resource_or_dsl |> ash_vault() |> Enum.filter(&match?(%AshVault.Lease{}, &1))
+  end
+
+  @doc "One lease by name, or nil."
+  def lease(resource_or_dsl, name) do
+    Enum.find(leases(resource_or_dsl), &(&1.name == name))
+  end
+
   @doc "Every `macaroon` declared on a resource."
   @spec macaroons(module() | Spark.Dsl.t()) :: [AshVault.Macaroon.Definition.t()]
   def macaroons(resource_or_dsl) do

@@ -216,3 +216,16 @@ See `usage-rules/rotation_and_erasure.md`.
 - `usage-rules/macaroons.md`: attenuable API tokens, caveats, policies, revocation
 - `usage-rules/macs.md`: `mac!/2` and `verify_mac!/4`
 - `usage-rules/testing.md`: Memory provider in tests, assertions, pitfalls
+
+## Leases
+
+- Use the `lease` DSL and generated actions for time-limited ownership.
+  Declare scope attributes and verified actor fields explicitly. Set the
+  tenant and actor on the Ash input. TTL is in seconds.
+- Authorize the scope of each action. Restrict revoke to administrators.
+  Use `AshVault.Checks.HoldsLease` alongside ordinary permission checks.
+- For PostgreSQL write protection require `:transactional` and run both
+  the check and write in the same outer transaction and primary repository.
+  A Kubernetes coordination lease cannot fence another store's writes.
+- Keep credential delivery in a trusted source for OpenBao dynamic secrets.
+  Treat uncertain results as unavailable and reconcile before retrying.
