@@ -113,6 +113,21 @@ defmodule AshVault.Macaroon.VerifierTest do
     assert_error(define(AshVault.Test.MacVerifyCheck, block(caveats: caveats)), "check/3")
   end
 
+  test "record caveats need a matching attribute and only datetimes can be deadlines" do
+    for {module, opts} <- [
+          {AshVault.Test.MissingBinding, "attribute: :absent"},
+          {AshVault.Test.StringDeadline, "attribute: :name, deadline?: true"},
+          {AshVault.Test.UnknownBindingOption, "attribute: :name, deadlne?: true"}
+        ] do
+      caveats =
+        "caveat :label, :string, check: {AshVault.Macaroon.Caveats.RecordAttribute, #{opts}}"
+
+      assert_raise Spark.Error.DslError, ~r/RecordAttribute/, fn ->
+        define(module, block(caveats: caveats))
+      end
+    end
+  end
+
   test "a :tenant macaroon without multitenancy is rejected" do
     result =
       define(AshVault.Test.MacVerifyTenant, block([]),
