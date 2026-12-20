@@ -63,6 +63,25 @@ defmodule AshVault.Macaroon.OpenBaoTransitTest do
     %{tenant: tenant, client: client, token: token}
   end
 
+  test "a warm mint reads one current handle and signs once", ctx do
+    calls = :counters.new(1, [:atomics])
+    id = make_ref()
+
+    :ok =
+      :telemetry.attach(id, [:finch, :request, :start], &__MODULE__.count_request/4, calls)
+
+    try do
+      assert {:ok, token} = TransitApiClient.mint_transit(ctx.client.id, %{}, tenant: ctx.tenant)
+      assert :counters.get(calls, 1) == 3
+      assert {:ok, _} = TransitApiClient.transit_by_token(token)
+      assert :counters.get(calls, 1) == 8
+    after
+      :telemetry.detach(id)
+    end
+  end
+
+  def count_request(_event, _measurements, _metadata, calls), do: :counters.add(calls, 1, 1)
+
   defp reason({:error, %Ash.Error.Invalid{errors: [%{reason: reason} = error]}}),
     do: {error.__struct__, reason}
 

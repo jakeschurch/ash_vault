@@ -37,6 +37,11 @@ key.__metadata__.macaroon   #=> %AshVault.Macaroon.Verified{}
 
 ## Rules
 
+- Recompile vaults built with `use AshVault.Vault` to use one current-key
+  lookup per mint. The handle stays inside that operation. Hand-written
+  vaults keep using `mac_key_version!/1` and `mac_at!/3`. Verification still
+  reads the stated version before checking the active version window.
+
 - **`revoked_when` must be exactly `false` for a live token.** `true`, `nil` and errors all
   revoke. `revoked_at <= now()` is `nil` while `revoked_at` is unset, so it revokes every
   key. Write `not is_nil(revoked_at) and revoked_at <= now()`.

@@ -548,6 +548,12 @@ defmodule AshVault.Vault do
       @spec mac!(binary(), AshVault.Context.t()) :: {pos_integer(), binary()}
       def mac!(data, ctx), do: AshVault.Vault.Runtime.mac!(data, ctx, @ash_vault_opts)
 
+      @doc false
+      @spec __ash_vault_mac_for_version__!((pos_integer() -> binary()), AshVault.Context.t()) ::
+              {pos_integer(), binary()}
+      def __ash_vault_mac_for_version__!(frame, ctx),
+        do: AshVault.Vault.Runtime.mac_for_version!(frame, ctx, @ash_vault_opts)
+
       @doc """
       Verify a tag from `mac!/2`. Returns `:ok` or raises; see
       `AshVault.Vault.Runtime.verify_mac!/5` for which error means what.

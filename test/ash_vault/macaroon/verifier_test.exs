@@ -57,6 +57,30 @@ defmodule AshVault.Macaroon.VerifierTest do
     """
   end
 
+  defmodule LegacyVault do
+    alias AshVault.Test.GlobalVault
+
+    defdelegate encrypt!(data, ctx), to: GlobalVault
+    defdelegate decrypt!(data, ctx), to: GlobalVault
+    defdelegate rotate!(scope), to: GlobalVault
+    defdelegate destroy!(scope), to: GlobalVault
+    defdelegate mac_key_version!(ctx), to: GlobalVault
+    defdelegate mac_at!(data, version, ctx), to: GlobalVault
+  end
+
+  test "a hand-written vault still mints and verifies with the versioned callbacks" do
+    alias AshVault.KeyProviders.Memory
+    alias AshVault.Macaroon.Runtime
+
+    start_supervised!({Memory, name: Memory})
+    resource = AshVault.Test.LegacyMint
+    assert :ok = define(resource, block([]), vault: inspect(LegacyVault))
+    definition = AshVault.Info.macaroon(resource, :m)
+    id = Ash.UUID.generate()
+    assert {:ok, token} = Runtime.mint(resource, definition, id, [], [])
+    assert {:ok, %{id: ^id}} = Runtime.verify(resource, definition, token, [])
+  end
+
   test "a well-formed macaroon passes and generates actions and interfaces" do
     assert :ok = define(AshVault.Test.MacVerifyOk, block([]))
     assert Ash.Resource.Info.action(AshVault.Test.MacVerifyOk, :mint_m)
