@@ -256,6 +256,29 @@ defmodule AshVault.KeyProviders.OpenBaoTransit do
   def mac_key_name(scope), do: key_name(scope) <> ".mac"
 
   @doc """
+  Read the latest MAC version without creating a key or returning a handle.
+
+  Returns `{:error, :not_found}` for an absent key and `{:error, :destroyed}`
+  for a retired scope. Provider errors leave the version unknown. This is
+  a snapshot. A subsequent rotation or retirement can invalidate it.
+  """
+  @spec read_mac_version(AshVault.KeyProvider.scope()) ::
+          {:ok, AshVault.KeyProvider.version()} | {:error, term()}
+  def read_mac_version(scope) do
+    with :absent <- check_tombstone(key_name(scope)),
+         {:ok, meta} <- read_mac_meta(mac_key_name(scope)) do
+      latest = meta["latest_version"]
+      floor = Map.get(meta, "min_decryption_version", 1)
+
+      if is_integer(latest) and is_integer(floor) and latest >= floor and floor > 0 do
+        with {:ok, _} <- Transport.created_at(__MODULE__, meta, latest), do: {:ok, latest}
+      else
+        {:error, Transport.unavailable(__MODULE__, :malformed_key_metadata)}
+      end
+    end
+  end
+
+  @doc """
   The current handle for a scope and purpose. `:data` is `current_key/1`; `:mac` creates
   the scope's non-exportable `hmac` transit key on first use.
   """
@@ -553,26 +576,24 @@ defmodule AshVault.KeyProviders.OpenBaoTransit do
   end
 
   defp fetch_mac_version(name, version) do
-    case Transport.read_meta(__MODULE__, name) do
-      {:ok, :missing} ->
-        {:error, :not_found}
-
-      {:ok, meta} ->
-        with :ok <- check_mac_meta(name, meta) do
-          if usable_version?(meta, version),
-            do: {:ok, mac_handle(name, version)},
-            else: {:error, :not_found}
-        end
-
-      {:error, error} ->
-        {:error, error}
+    with {:ok, meta} <- read_mac_meta(name) do
+      if usable_version?(meta, version),
+        do: {:ok, mac_handle(name, version)},
+        else: {:error, :not_found}
     end
   end
 
   defp mac_meta_or_create(name, tombstone_name) do
+    case read_mac_meta(name) do
+      {:error, :not_found} -> create_mac_key(name, tombstone_name)
+      result -> result
+    end
+  end
+
+  defp read_mac_meta(name) do
     case Transport.read_meta(__MODULE__, name) do
       {:ok, :missing} ->
-        create_mac_key(name, tombstone_name)
+        {:error, :not_found}
 
       {:ok, meta} ->
         with :ok <- check_mac_meta(name, meta), do: {:ok, meta}

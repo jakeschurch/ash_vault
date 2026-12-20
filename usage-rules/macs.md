@@ -31,6 +31,13 @@ ctx = %AshVault.Context{
   `AshVault.Macs.OpenBaoTransit` (inside OpenBao).
 - With `cache:` enabled, MAC requests are never cached: expect a provider round trip per call.
 
+For an existing OpenBao Transit scope, call
+`AshVault.KeyProviders.OpenBaoTransit.read_mac_version(scope)` to read the latest
+version without creating a key. Pass the resolved scope. A missing key returns
+`{:error, :not_found}` and a retired scope returns `{:error, :destroyed}`.
+Provider errors leave the version unknown. This snapshot cannot verify a tag,
+authorize work or prevent a later rotation.
+
 ## Errors from `verify_mac!/4`
 
 | Error | Meaning | Response |

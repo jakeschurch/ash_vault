@@ -97,6 +97,37 @@ defmodule AshVault.KeyProviders.OpenBaoTransitStubbedTest do
     end
   end
 
+  describe "read_mac_version/1" do
+    test "an absent MAC key stays absent even when the data key exists" do
+      start_server(keys: %{@name => meta()})
+
+      assert {:error, :not_found} = Transit.read_mac_version(@scope)
+
+      assert requests() == [
+               {"GET", "/v1/ashvault/data/tombstones/#{@name}"},
+               {"GET", "/v1/transit/keys/#{@mac_name}"}
+             ]
+    end
+
+    test "an outage is distinct from a missing key" do
+      start_server(keys: %{}, fail: ["GET /v1/transit/keys/"])
+      assert {:error, %ProviderUnavailable{}} = Transit.read_mac_version(@scope)
+    end
+
+    test "unusable metadata never supplies a version" do
+      for bad <- [
+            %{"exportable" => true},
+            %{"latest_version" => "1"},
+            %{"latest_version" => 0},
+            %{"min_decryption_version" => 2},
+            %{"keys" => %{}}
+          ] do
+        start_server(keys: %{@mac_name => Map.merge(meta(), bad)})
+        assert {:error, %ProviderUnavailable{}} = Transit.read_mac_version(@scope)
+      end
+    end
+  end
+
   describe "a scope whose key exists" do
     test "never posts to transit/keys" do
       start_server(keys: %{@name => meta()})
@@ -112,6 +143,7 @@ defmodule AshVault.KeyProviders.OpenBaoTransitStubbedTest do
 
       assert {:error, :destroyed} = Transit.current_key(@scope)
       assert {:error, :destroyed} = Transit.current_key(@scope, :mac)
+      assert {:error, :destroyed} = Transit.read_mac_version(@scope)
       assert {:error, :destroyed} = Transit.rotate(@scope)
       refute Enum.any?(requests(), &match?({_, "/v1/transit/" <> _}, &1))
 
@@ -149,6 +181,7 @@ defmodule AshVault.KeyProviders.OpenBaoTransitStubbedTest do
       for result <- [
             Transit.current_key(@scope),
             Transit.get_key(@scope, 1),
+            Transit.read_mac_version(@scope),
             Transit.rotate(@scope)
           ] do
         assert {:error, %ProviderForbidden{operation: :read_tombstone}} = result
