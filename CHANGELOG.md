@@ -5,6 +5,9 @@ All notable changes to AshVault are recorded here. The format follows
 
 ## Unreleased
 
+- Read the latest MAC version with `OpenBaoTransit.read_mac_version/1`
+  without creating a missing key.
+
 - Bind signed caveats to record attributes and check their encoded sizes
   before insert. These reads recheck expiry after loading the record,
   including shorter lifetimes added by a holder.

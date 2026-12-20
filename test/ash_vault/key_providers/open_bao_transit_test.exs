@@ -78,6 +78,20 @@ defmodule AshVault.KeyProviders.OpenBaoTransitTest do
   end
 
   describe "the key never leaves OpenBao" do
+    test "version reads follow MAC rotation without provisioning the key", %{scope: scope} do
+      scope = scope.()
+      assert {:error, :not_found} = Transit.read_mac_version(scope)
+      assert %{status: 404} = raw(:get, "/v1/transit/keys/#{Transit.mac_key_name(scope)}")
+      assert {:ok, %{version: 1}} = Transit.current_key(scope, :mac)
+      assert {:ok, 1} = Transit.read_mac_version(scope)
+
+      assert {:ok, 2} = Transit.rotate(scope, :mac)
+      assert {:ok, _} = Transit.get_key(scope, 1, :mac)
+      assert {:ok, 2} = Transit.read_mac_version(scope)
+      assert :ok = Transit.destroy(scope)
+      assert {:error, :destroyed} = Transit.read_mac_version(scope)
+    end
+
     test "current_key serves an opaque handle carrying no key material", %{scope: scope} do
       scope = scope.()
 
