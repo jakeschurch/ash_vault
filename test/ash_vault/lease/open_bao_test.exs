@@ -91,7 +91,8 @@ defmodule AshVault.Lease.OpenBaoTest do
         ] do
       for {op, response} <- [
             acquire: lookup_reply(@duration + 1),
-            renew: renew_reply(@duration + 1)
+            renew: renew_reply(@duration + 1),
+            renew: Map.put(renew_reply(@duration + 1), "renewable", false)
           ] do
         stub(response, revoke: result)
         assert {:error, ^expected} = OpenBao.execute(op, @request, @settings)

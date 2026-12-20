@@ -89,10 +89,20 @@ defmodule AshVault.Transformers.SetupLeases do
     if Info.action(dsl, name) || Info.interface(dsl, name) do
       {:error, "Lease action or interface #{inspect(name)} already exists."}
     else
-      with {:ok, args} <- arguments(dsl, fields),
+      arguments =
+        Enum.reduce_while(fields, {:ok, []}, fn field, {:ok, args} ->
+          case argument(dsl, field) do
+            {:ok, arg} -> {:cont, {:ok, [arg | args]}}
+            {:error, _} = error -> {:halt, error}
+          end
+        end)
+
+      with {:ok, args} <- arguments,
            {:ok, dsl} <-
              Builder.add_action(dsl, :action, name,
-               arguments: args,
+               arguments: Enum.reverse(args),
+               description: description(op),
+               error_handler: {AshVault.Lease, :redact_argument, []},
                returns: if(op == :acquire, do: :uuid, else: :boolean),
                allow_nil?: false,
                transaction?: false,
@@ -103,23 +113,30 @@ defmodule AshVault.Transformers.SetupLeases do
     end
   end
 
-  defp arguments(dsl, fields) do
-    Enum.reduce_while(fields, {:ok, []}, fn field, {:ok, args} ->
-      case argument(dsl, field) do
-        {:ok, arg} -> {:cont, {:ok, args ++ [arg]}}
-        {:error, _} = error -> {:halt, error}
-      end
-    end)
-  end
+  defp description(:acquire),
+    do: "Acquire this scope for the actor and return a fresh lease UUID."
+
+  defp description(:renew), do: "Extend the actor’s current lease. A stale UUID cannot renew it."
+
+  defp description(:release),
+    do: "Release the actor’s matching lease without affecting a successor."
+
+  defp description(:revoke), do: "Revoke the matching acquisition regardless of its holder."
 
   defp argument(_, :lease_id),
-    do: Builder.build_action_argument(:lease_id, :uuid, allow_nil?: false, sensitive?: true)
+    do:
+      Builder.build_action_argument(:lease_id, :uuid,
+        allow_nil?: false,
+        sensitive?: true,
+        description: "UUID returned for this acquisition."
+      )
 
   defp argument(dsl, field) do
     attribute = Info.attribute(dsl, field)
 
     Builder.build_action_argument(field, attribute.type,
       allow_nil?: false,
+      description: "The #{field} of the object covered by the lease.",
       constraints: attribute.constraints,
       sensitive?: true
     )

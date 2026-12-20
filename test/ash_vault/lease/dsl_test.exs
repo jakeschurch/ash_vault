@@ -12,6 +12,32 @@ defmodule AshVault.Lease.DslTest do
     refute Ash.Resource.Info.interface(Output, :renew_commit)
   end
 
+  test "generated actions document their scope and acquisition handles" do
+    for name <- [
+          :acquire_publication,
+          :renew_publication,
+          :release_publication,
+          :revoke_publication
+        ] do
+      action = Ash.Resource.Info.action(Output, name)
+      assert is_binary(action.description)
+      assert Enum.all?(action.arguments, &is_binary(&1.description))
+    end
+  end
+
+  test "casting failures do not expose rejected lease handles or scope values" do
+    marker = "invalid-lease-marker"
+
+    for result <- [
+          Output.acquire_publication(marker, @opts),
+          Output.renew_publication(Ash.UUID.generate(), marker, @opts)
+        ] do
+      assert {:error, error} = result
+      refute Exception.message(error) =~ marker
+      refute inspect(error.errors) =~ marker
+    end
+  end
+
   test "the policy checks the same tenant, scoped object, actor and acquisition" do
     key = Ash.UUID.generate()
     assert {:ok, id} = Output.acquire_publication(key, @opts)
@@ -28,7 +54,9 @@ defmodule AshVault.Lease.DslTest do
     assert {:error, _} = Output.publish(key, id, Keyword.put(@opts, :tenant, "tenant-two"))
     assert {:error, _} = Output.publish(Ash.UUID.generate(), id, @opts)
     assert {:error, _} = Output.publish(key, Ash.UUID.generate(), @opts)
-    assert {:error, _} = Output.revoke_publication(key, id, @opts)
+    assert {:error, refusal} = Output.revoke_publication(key, id, @opts)
+    refute Exception.message(refusal) =~ id
+    refute Exception.message(refusal) =~ key
     refute_received {:revoke, _}
 
     admin = Keyword.put(@opts, :actor, %{id: "admin", pod_uid: "operator", admin: true})

@@ -111,7 +111,9 @@ defmodule AshVault.Lease.OpenBao do
 
   defp perform(provider, :renew, lease_id, ttl) do
     case call(provider, "renew", %{lease_id: lease_id, increment: ttl}) do
-      {:ok, %{"lease_id" => ^lease_id, "lease_duration" => seconds, "renewable" => true}} ->
+      # Even a final, nonrenewable grant can exceed the permitted lifetime.
+      {:ok, %{"lease_id" => ^lease_id, "lease_duration" => seconds, "renewable" => renewable}}
+      when renewable == true or (is_integer(seconds) and seconds > ttl) ->
         check_duration(provider, :renew, lease_id, seconds, ttl)
 
       {:ok, _} ->

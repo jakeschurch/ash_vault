@@ -22,6 +22,13 @@ defmodule AshVault.Lease do
     __spark_metadata__: nil
   ]
 
+  @doc false
+  def redact_argument(_input, %Ash.Error.Action.InvalidArgument{field: field}) do
+    Ash.Error.Action.InvalidArgument.exception(field: field, message: "invalid lease argument")
+  end
+
+  def redact_argument(_input, error), do: error
+
   @impl true
   def run(input, options, context) do
     lease = Info.lease(input.resource, Keyword.fetch!(options, :lease))

@@ -99,4 +99,7 @@ leases before switching.
 
 Subscribe to `[:ash_vault, :lease, :stop]` for duration and bounded metadata
 about the operation, strategy, lease name and result. Keep identifiers and
-credential material out of logs and telemetry.
+credential material out of logs and telemetry. Use the event’s result class
+for diagnostics. Ash can retain the action input in a policy refusal, including
+the scope and lease UUID. Never log an inspected error or use a credential
+as a scope field.
