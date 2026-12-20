@@ -62,16 +62,23 @@ this. Add the same handler to the protected action. It discards invalid
 values and replaces their messages for every argument.
 
 ```elixir
-action :publish, :boolean do
-  argument :id, :uuid, allow_nil?: false
-  argument :lease_id, :uuid, allow_nil?: false, sensitive?: true
-  error_handler {AshVault.Lease, :redact_argument, []}
-  run MyApp.Publish
+actions do
+  action :publish, :boolean do
+    argument :id, :uuid, allow_nil?: false
+    argument :lease_id, :uuid, allow_nil?: false, sensitive?: true
+    error_handler {AshVault.Lease, :redact_argument, []}
+    run MyApp.Publish
+  end
+end
+
+code_interface do
+  define :publish, args: [:id, :lease_id]
 end
 ```
 
-Apply the application's authorization policies and add a separate required
-policy.
+Keep the application's existing permission checks. Add this requirement
+inside the resource’s `policies` block. The application supplies `MyApp.Publish`
+and the code interface above. AshVault generates only the lease operations.
 
 ```elixir
 policy action(:publish) do
