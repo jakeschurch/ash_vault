@@ -5,6 +5,10 @@ All notable changes to AshVault are recorded here. The format follows
 
 ## Unreleased
 
+- Reuse the current MAC handle within one macaroon mint. A warm Transit
+  mint now makes three requests. Reject invalid current key metadata before
+  signing. Verification retains its independent version checks.
+
 - Read the latest MAC version with `OpenBaoTransit.read_mac_version/1`
   without creating a missing key.
 

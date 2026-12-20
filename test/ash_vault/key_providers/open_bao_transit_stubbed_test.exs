@@ -124,6 +124,7 @@ defmodule AshVault.KeyProviders.OpenBaoTransitStubbedTest do
           ] do
         start_server(keys: %{@mac_name => Map.merge(meta(), bad)})
         assert {:error, %ProviderUnavailable{}} = Transit.read_mac_version(@scope)
+        assert {:error, %ProviderUnavailable{}} = Transit.current_key(@scope, :mac)
       end
     end
   end

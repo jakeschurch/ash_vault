@@ -267,16 +267,26 @@ defmodule AshVault.Vault.Runtime do
   """
   @spec mac!(binary(), Context.t(), opts()) :: {pos_integer(), binary()}
   def mac!(data, %Context{} = ctx, opts) when is_binary(data) do
+    mac_for_version!(fn _version -> data end, ctx, opts)
+  end
+
+  # Versioned frames need the version before signing. Keep the handle local
+  # to this one operation, exactly as for an ordinary current-key MAC.
+  @doc false
+  @spec mac_for_version!((pos_integer() -> binary()), Context.t(), opts()) ::
+          {pos_integer(), binary()}
+  def mac_for_version!(frame, %Context{} = ctx, opts) when is_function(frame, 1) do
     metadata = mac_metadata(ctx, opts, nil)
 
     :sign
-    |> span(metadata, fn -> do_mac(data, ctx, opts) end, fn {version, _tag} -> version end)
+    |> span(metadata, fn -> do_mac(frame, ctx, opts) end, fn {version, _tag} -> version end)
     |> unwrap!()
   end
 
-  defp do_mac(data, ctx, opts) do
+  defp do_mac(frame, ctx, opts) do
     scope = resolve_scope!(ctx, opts.scope, :mac)
     key_info = current_mac_key!(opts.key_provider, scope, ctx)
+    data = frame.(key_info.version)
     mac = mac_module(opts)
 
     case mac.mac(data, key_info.key, build_aad(scope, ctx)) do

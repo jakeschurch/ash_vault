@@ -74,20 +74,10 @@ defmodule AshVault.Macaroon.Runtime do
     with {:ok, ttl} <- resolve_ttl(definition, Keyword.get(opts, :ttl), Keyword.get(opts, :input)),
          :ok <- check_mintable(definition, scope, id),
          {:ok, encoded} <- encode_caveats(resource, definition, expiry(ttl) ++ caveats) do
-      version = vault.mac_key_version!(ctx)
+      token = %Envelope{prefix: definition.prefix, scope: scope, id: id, caveats: encoded}
+      {version, root} = sign_root(vault, token, ctx)
 
-      token = %Envelope{
-        prefix: definition.prefix,
-        scope: scope,
-        key_version: version,
-        id: id,
-        caveats: encoded,
-        sig: <<0::256>>
-      }
-
-      root = vault.mac_at!(Chain.root_data(token), version, ctx)
-
-      Envelope.encode(%{token | sig: Chain.extend(root, encoded)})
+      Envelope.encode(%{token | key_version: version, sig: Chain.extend(root, encoded)})
       |> case do
         {:ok, string} -> {:ok, string}
         {:error, reason} -> {:error, invalid(resource, definition, reason)}
@@ -106,6 +96,25 @@ defmodule AshVault.Macaroon.Runtime do
       AshVault.Errors.InvalidScope
     ] ->
       {:error, error}
+  end
+
+  defp sign_root(vault, token, ctx) do
+    frame = fn version ->
+      unless is_integer(version) and version > 0 do
+        raise KeyNotFound, scope: token.scope, key_version: version
+      end
+
+      Chain.root_data(%{token | key_version: version})
+    end
+
+    if Code.ensure_loaded?(vault) and
+         function_exported?(vault, :__ash_vault_mac_for_version__!, 2) do
+      vault.__ash_vault_mac_for_version__!(frame, ctx)
+    else
+      # Hand-written vaults and previously compiled consumers use the original callbacks.
+      version = vault.mac_key_version!(ctx)
+      {version, vault.mac_at!(frame.(version), version, ctx)}
+    end
   end
 
   defp check_mintable(definition, scope, id) do

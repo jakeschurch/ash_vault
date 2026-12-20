@@ -266,15 +266,21 @@ defmodule AshVault.KeyProviders.OpenBaoTransit do
           {:ok, AshVault.KeyProvider.version()} | {:error, term()}
   def read_mac_version(scope) do
     with :absent <- check_tombstone(key_name(scope)),
-         {:ok, meta} <- read_mac_meta(mac_key_name(scope)) do
-      latest = meta["latest_version"]
-      floor = Map.get(meta, "min_decryption_version", 1)
+         {:ok, meta} <- read_mac_meta(mac_key_name(scope)),
+         {:ok, version, _} <- current_mac_metadata(meta) do
+      {:ok, version}
+    end
+  end
 
-      if is_integer(latest) and is_integer(floor) and latest >= floor and floor > 0 do
-        with {:ok, _} <- Transport.created_at(__MODULE__, meta, latest), do: {:ok, latest}
-      else
-        {:error, Transport.unavailable(__MODULE__, :malformed_key_metadata)}
-      end
+  defp current_mac_metadata(meta) do
+    latest = meta["latest_version"]
+    floor = Map.get(meta, "min_decryption_version", 1)
+
+    if is_integer(latest) and is_integer(floor) and latest >= floor and floor > 0 do
+      with {:ok, created_at} <- Transport.created_at(__MODULE__, meta, latest),
+           do: {:ok, latest, created_at}
+    else
+      {:error, Transport.unavailable(__MODULE__, :malformed_key_metadata)}
     end
   end
 
@@ -294,8 +300,7 @@ defmodule AshVault.KeyProviders.OpenBaoTransit do
     # purpose.
     with :absent <- check_tombstone(key_name(scope)),
          {:ok, meta} <- mac_meta_or_create(name, key_name(scope)),
-         version = meta["latest_version"],
-         {:ok, created_at} <- Transport.created_at(__MODULE__, meta, version) do
+         {:ok, version, created_at} <- current_mac_metadata(meta) do
       {:ok, %{version: version, key: mac_handle(name, version), created_at: created_at}}
     end
   end
