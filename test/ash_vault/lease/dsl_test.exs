@@ -30,7 +30,9 @@ defmodule AshVault.Lease.DslTest do
 
     for result <- [
           Output.acquire_publication(marker, @opts),
-          Output.renew_publication(Ash.UUID.generate(), marker, @opts)
+          Output.renew_publication(Ash.UUID.generate(), marker, @opts),
+          Output.publish(Ash.UUID.generate(), marker, @opts),
+          Output.commit(marker, Ash.UUID.generate(), @opts)
         ] do
       assert {:error, error} = result
       refute Exception.message(error) =~ marker

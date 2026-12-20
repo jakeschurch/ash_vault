@@ -56,8 +56,22 @@ underlying grant unchanged.
 
 A protected generic action must take the same typed scope arguments and a
 required sensitive UUID argument named `:lease_id`. Use those same arguments
-for the protected operation. Apply the application's authorization policies
-and add a separate required policy.
+for the protected operation. Ash can include a malformed value in a cast
+error before the policy runs. Generated lease actions install a handler for
+this. Add the same handler to the protected action. It discards invalid
+values and replaces their messages for every argument.
+
+```elixir
+action :publish, :boolean do
+  argument :id, :uuid, allow_nil?: false
+  argument :lease_id, :uuid, allow_nil?: false, sensitive?: true
+  error_handler {AshVault.Lease, :redact_argument, []}
+  run MyApp.Publish
+end
+```
+
+Apply the application's authorization policies and add a separate required
+policy.
 
 ```elixir
 policy action(:publish) do

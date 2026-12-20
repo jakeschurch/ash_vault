@@ -71,12 +71,14 @@ defmodule AshVault.Test.LeaseOutput do
   actions do
     action :commit, :boolean do
       argument :id, :uuid, allow_nil?: false
+      error_handler {AshVault.Lease, :redact_argument, []}
       argument :lease_id, :uuid, allow_nil?: false, sensitive?: true
       run fn _, _ -> {:ok, true} end
     end
 
     action :publish, :boolean do
       argument :id, :uuid, allow_nil?: false
+      error_handler {AshVault.Lease, :redact_argument, []}
       argument :lease_id, :uuid, allow_nil?: false, sensitive?: true
       run fn _, _ -> {:ok, true} end
     end

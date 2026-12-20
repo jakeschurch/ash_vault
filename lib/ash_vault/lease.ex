@@ -22,7 +22,13 @@ defmodule AshVault.Lease do
     __spark_metadata__: nil
   ]
 
-  @doc false
+  @doc """
+  Drop rejected values from Ash argument errors before policy checks run.
+
+  Generated lease actions install this handler. On a protected generic action,
+  configure `error_handler {AshVault.Lease, :redact_argument, []}`. This replaces
+  the message and value of every invalid argument on that action.
+  """
   def redact_argument(_input, %Ash.Error.Action.InvalidArgument{field: field}) do
     Ash.Error.Action.InvalidArgument.exception(field: field, message: "invalid lease argument")
   end
