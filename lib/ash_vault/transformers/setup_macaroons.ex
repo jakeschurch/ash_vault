@@ -23,6 +23,7 @@ defmodule AshVault.Transformers.SetupMacaroons do
   use Spark.Dsl.Transformer
 
   alias Ash.Resource.Builder
+  alias AshVault.Macaroon.Caveats.RecordAttribute
   alias AshVault.Macaroon.Definition
   alias Spark.Dsl.Transformer
 
@@ -79,7 +80,8 @@ defmodule AshVault.Transformers.SetupMacaroons do
   end
 
   defp add_actions(dsl, definition, attribute, mint, read) do
-    with {:ok, identity_arg} <-
+    with :ok <- RecordAttribute.validate(dsl, definition),
+         {:ok, identity_arg} <-
            Builder.build_action_argument(attribute.name, attribute.type,
              allow_nil?: false,
              constraints: attribute.constraints,

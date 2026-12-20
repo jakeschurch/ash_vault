@@ -76,6 +76,36 @@ key.__metadata__.macaroon   #=> %AshVault.Macaroon.Verified{}
   - A caveat `check:` may be an inline fn.
 - **Renaming the resource module or the macaroon invalidates every outstanding token.**
 
+## Match signed values to a record
+
+Use `AshVault.Macaroon.Caveats.RecordAttribute` in the verifying read.
+The token name can differ from the attribute name.
+
+```elixir
+caveat :region, :string,
+  check: {AshVault.Macaroon.Caveats.RecordAttribute, attribute: :home_region}
+
+caveat :deadline, :utc_datetime_usec,
+  check: {AshVault.Macaroon.Caveats.RecordAttribute, attribute: :ends_at, deadline?: true}
+```
+
+Use the generated interface or build a fresh query with `Ash.Query.for_read/3`.
+A read that sets only `action:` at execution time, or reuses the query from
+`return_query?: true`, misses the final expiry hook. AshVault refuses both
+with `Ash.Error.Query.InvalidQuery`.
+
+Require the expected caveats in the mint policy. The read checks every
+signed value against the row. It selects bound attributes internally
+and keeps the caller's projection on the returned record. It rechecks
+the earliest signed expiry and each stored deadline after all requested
+loads and calculations finish. With a stored deadline and finite `max_ttl`, a
+token without a signed expiry is also refused.
+
+If creating a row consumes a unique ID, put
+`validate {AshVault.Macaroon.Validations.EncodableCaveats, macaroon: :api}`
+after setting the attributes. It checks each bound value against the
+encoded byte limit before the insert.
+
 ## Plug sign-in
 
 For a plug, use a read with `prepare {AshVault.Macaroon.Preparations.Verify, macaroon: :api,

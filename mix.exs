@@ -112,6 +112,8 @@ defmodule AshVault.MixProject do
           AshVault.Macaroon,
           AshVault.Macaroon.Caveat,
           AshVault.Macaroon.Caveats.ActionIn,
+          AshVault.Macaroon.Caveats.RecordAttribute,
+          AshVault.Macaroon.Validations.EncodableCaveats,
           AshVault.Macaroon.Ttl,
           AshVault.Macaroon.KeyWindow,
           AshVault.Macaroon.CheckContext,

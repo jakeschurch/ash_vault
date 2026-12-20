@@ -5,6 +5,10 @@ All notable changes to AshVault are recorded here. The format follows
 
 ## Unreleased
 
+- Bind signed caveats to record attributes and check their encoded sizes
+  before insert. These reads recheck expiry after loading the record,
+  including shorter lifetimes added by a holder.
+
 - Declare scoped leases with typed holder identities, generated Ash actions,
   a `HoldsLease` policy check and strategy capability checks. PostgreSQL
   supports exclusive ownership and OpenBao supports dynamic credentials.

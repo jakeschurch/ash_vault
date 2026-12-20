@@ -145,6 +145,9 @@ instead of hand-rolling token hashing or `Vault.mac!/2` schemes. It generates
 
 - `phase: :authorize` caveats are enforced **only** where policies use
   `AshVault.Checks.MacaroonAllows`. Cover every resource a token actor can reach.
+- Bind a caveat to a record with `AshVault.Macaroon.Caveats.RecordAttribute`.
+  Add `deadline?: true` for a stored expiry. The read rechecks token expiry
+  and record deadlines after the query.
 - Caveat checks must only narrow. Never grant more based on a caveat's value.
 - With the default `accepted_key_versions 1`, any `:mac` rotation revokes every token in the
   scope.

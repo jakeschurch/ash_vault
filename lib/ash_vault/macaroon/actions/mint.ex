@@ -19,6 +19,7 @@ defmodule AshVault.Macaroon.Actions.Mint do
 
   use Ash.Resource.Actions.Implementation
 
+  alias AshVault.Macaroon.Caveats.RecordAttribute
   alias AshVault.Macaroon.Record
   alias AshVault.Macaroon.Runtime
 
@@ -94,14 +95,13 @@ defmodule AshVault.Macaroon.Actions.Mint do
         definition.caveats
         |> Enum.filter(&Map.has_key?(given, Atom.to_string(&1.name)))
         |> Enum.reduce_while({:ok, []}, fn caveat, {:ok, acc} ->
-          case Ash.Type.cast_input(
-                 caveat.type,
-                 given[Atom.to_string(caveat.name)],
-                 caveat.constraints
-               ) do
-            {:ok, value} when not is_nil(value) ->
-              {:cont, {:ok, [{caveat.name, value} | acc]}}
+          input = given[Atom.to_string(caveat.name)]
 
+          with {:ok, constraints} <- cast_constraints(caveat),
+               {:ok, value} when not is_nil(value) <-
+                 Ash.Type.cast_input(caveat.type, input, constraints) do
+            {:cont, {:ok, [{caveat.name, value} | acc]}}
+          else
             _error ->
               {:halt,
                {:error, invalid_caveats("caveat #{inspect(caveat.name)} has an invalid value")}}
@@ -116,6 +116,12 @@ defmodule AshVault.Macaroon.Actions.Mint do
         {:error, invalid_caveats("undeclared caveats: #{Enum.join(unknown, ", ")}")}
     end
   end
+
+  # NewType constraints carry the timestamp precision of the bound attribute.
+  defp cast_constraints(%{check: {RecordAttribute, _}} = caveat),
+    do: Ash.Type.init(caveat.type, caveat.constraints)
+
+  defp cast_constraints(caveat), do: {:ok, caveat.constraints}
 
   defp invalid_caveats(message),
     do: Ash.Error.Action.InvalidArgument.exception(field: :caveats, message: message)
